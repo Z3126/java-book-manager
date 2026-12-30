@@ -1,0 +1,28 @@
+### Build output ###
+target/
+out/
+*.class
+
+### IDE ###
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/
+
+### Local database configuration (may contain a password) ###
+db.properties
+db.properties.*
+!db.properties.example
+
+### Local databases and logs ###
+*.mv.db
+*.trace.db
+data/
+logs/
+*.log
+
+### Operating system ###
+.DS_Store
+Thumbs.db

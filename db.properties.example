@@ -1,0 +1,5 @@
+# 复制本文件为 db.properties，再按自己的 MySQL 环境修改。
+# db.properties 已加入 .gitignore，请不要把真实密码提交到 GitHub。
+db.url=jdbc:mysql://localhost:3306/library_db?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+db.username=root
+db.password=

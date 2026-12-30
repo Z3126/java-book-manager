@@ -1,0 +1,16 @@
+# 集成测试专用：内存 H2（MySQL 兼容模式），每个 Maven 测试 JVM 一份，互不影响。
+# 旧控制台/DAO 测试不加载 Spring，继续使用它们自己的 H2 连接串，与此无关。
+spring:
+  datasource:
+    url: jdbc:h2:mem:reading_workspace_test;MODE=MySQL;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+  sql:
+    init:
+      mode: always
+      encoding: UTF-8
+logging:
+  level:
+    root: WARN
+    com.github.z3126.library: WARN

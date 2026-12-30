@@ -1,0 +1,8 @@
+# MySQL 8+ 显式配置：启动时加 --spring.profiles.active=mysql
+# 连接信息全部由环境变量提供；下面的默认值只指向本机开发库，不含真实凭据。
+spring:
+  datasource:
+    url: ${DB_URL:jdbc:mysql://127.0.0.1:3306/reading_workspace?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false}
+    username: ${DB_USERNAME:reading_app}
+    password: ${DB_PASSWORD:}
+    driver-class-name: com.mysql.cj.jdbc.Driver

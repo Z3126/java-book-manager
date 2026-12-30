@@ -1,0 +1,163 @@
+package com.github.z3126.library.service;
+
+import com.github.z3126.library.api.ApiException;
+import com.github.z3126.library.dto.AuthDtos.AuthResponse;
+import com.github.z3126.library.dto.AuthDtos.LoginRequest;
+import com.github.z3126.library.dto.AuthDtos.RegisterRequest;
+import com.github.z3126.library.dto.AuthDtos.UserView;
+import com.github.z3126.library.security.AuthUser;
+import com.github.z3126.library.security.TokenService;
+import com.github.z3126.library.security.TokenService.IssuedToken;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.jdbc.support.KeyHolder;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.stereotype.Service;
+
+import java.nio.charset.StandardCharsets;
+import java.sql.PreparedStatement;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
+
+/**
+ * 注册、登录、登出与当前用户查询。
+ * 注册/登录成功都会签发新的随机不透明 Bearer 令牌（7 天有效），数据库仅保存其 SHA-256 哈希。
+ */
+@Service
+public class AuthService {
+
+    private static final Pattern USERNAME_PATTERN = Pattern.compile("^[A-Za-z0-9_]+$");
+    private static final String LOGIN_FAILED_MESSAGE = "用户名或密码不正确";
+
+    private final JdbcTemplate jdbcTemplate;
+    private final PasswordEncoder passwordEncoder;
+    private final TokenService tokenService;
+
+    public AuthService(JdbcTemplate jdbcTemplate, PasswordEncoder passwordEncoder, TokenService tokenService) {
+        this.jdbcTemplate = jdbcTemplate;
+        this.passwordEncoder = passwordEncoder;
+        this.tokenService = tokenService;
+    }
+
+    public AuthResponse register(RegisterRequest request) {
+        Map<String, String> errors = new LinkedHashMap<>();
+
+        String username = request.username() == null ? null : request.username().trim();
+        if (username == null || username.isEmpty()) {
+            errors.put("username", "用户名不能为空");
+        } else if (username.length() < 3 || username.length() > 20) {
+            errors.put("username", "用户名长度需为 3–20 个字符");
+        } else if (!USERNAME_PATTERN.matcher(username).matches()) {
+            errors.put("username", "用户名只能包含字母、数字和下划线");
+        }
+
+        // 密码不做 trim，按原样参与哈希；既限制字符数，也限制 BCrypt 的 72 字节上限。
+        String password = request.password();
+        if (password == null || password.isEmpty()) {
+            errors.put("password", "密码不能为空");
+        } else if (password.length() < 8 || password.length() > 72) {
+            errors.put("password", "密码长度需为 8–72 个字符");
+        } else if (password.getBytes(StandardCharsets.UTF_8).length > 72) {
+            errors.put("password", "密码的 UTF-8 编码不能超过 72 字节");
+        }
+
+        String displayName = request.displayName() == null ? null : request.displayName().trim();
+        if (displayName == null || displayName.isEmpty()) {
+            errors.put("displayName", "显示名称不能为空");
+        } else if (displayName.length() > 30) {
+            errors.put("displayName", "显示名称不能超过 30 个字符");
+        }
+        if (!errors.isEmpty()) {
+            throw ApiException.validation(errors);
+        }
+
+        Integer existing = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM users WHERE LOWER(username) = LOWER(?)", Integer.class, username);
+        if (existing != null && existing > 0) {
+            throw ApiException.conflict("该用户名已被使用");
+        }
+
+        String passwordHash = passwordEncoder.encode(password);
+        long now = System.currentTimeMillis();
+        long userId;
+        try {
+            KeyHolder keyHolder = new GeneratedKeyHolder();
+            jdbcTemplate.update(connection -> {
+                PreparedStatement ps = connection.prepareStatement(
+                        "INSERT INTO users (username, password_hash, display_name, created_at) VALUES (?, ?, ?, ?)",
+                        new String[]{"id"});
+                ps.setString(1, username);
+                ps.setString(2, passwordHash);
+                ps.setString(3, displayName);
+                ps.setLong(4, now);
+                return ps;
+            }, keyHolder);
+            Number key = keyHolder.getKey();
+            if (key == null) {
+                throw new IllegalStateException("创建用户后未能取得主键");
+            }
+            userId = key.longValue();
+        } catch (DuplicateKeyException e) {
+            // 并发注册同名用户时由数据库唯一约束兜底。
+            throw ApiException.conflict("该用户名已被使用");
+        }
+
+        IssuedToken issued = tokenService.issue(userId);
+        return new AuthResponse(issued.token(), issued.expiresAt(), new UserView(userId, username, displayName));
+    }
+
+    public AuthResponse login(LoginRequest request) {
+        Map<String, String> errors = new LinkedHashMap<>();
+        String rawUsername = request.username();
+        String password = request.password();
+        if (rawUsername == null || rawUsername.isBlank()) {
+            errors.put("username", "用户名不能为空");
+        }
+        if (password == null || password.isEmpty()) {
+            errors.put("password", "密码不能为空");
+        }
+        if (!errors.isEmpty()) {
+            throw ApiException.validation(errors);
+        }
+
+        String username = rawUsername.trim();
+        List<UserRow> rows = jdbcTemplate.query(
+                "SELECT id, username, display_name, password_hash FROM users WHERE LOWER(username) = LOWER(?)",
+                (rs, rowNum) -> new UserRow(rs.getLong("id"), rs.getString("username"),
+                        rs.getString("display_name"), rs.getString("password_hash")),
+                username);
+        UserRow row = rows.isEmpty() ? null : rows.get(0);
+        // 未知用户名与错误密码返回完全一致的消息，避免枚举账号。
+        if (row == null || !passwordMatches(password, row.passwordHash())) {
+            throw ApiException.unauthorized(LOGIN_FAILED_MESSAGE);
+        }
+
+        IssuedToken issued = tokenService.issue(row.id());
+        return new AuthResponse(issued.token(), issued.expiresAt(),
+                new UserView(row.id(), row.username(), row.displayName()));
+    }
+
+    public UserView me(AuthUser user) {
+        return new UserView(user.id(), user.username(), user.displayName());
+    }
+
+    /** 撤销当前请求所用令牌（幂等；重复调用或已被撤销时由安全链提前返回 401）。 */
+    public void logout(String currentTokenHash) {
+        tokenService.revokeByHash(currentTokenHash);
+    }
+
+    private boolean passwordMatches(String rawPassword, String encodedPassword) {
+        try {
+            return passwordEncoder.matches(rawPassword, encodedPassword);
+        } catch (IllegalArgumentException e) {
+            // 超过 BCrypt 长度限制或哈希格式异常一律按密码不匹配处理。
+            return false;
+        }
+    }
+
+    private record UserRow(long id, String username, String displayName, String passwordHash) {
+    }
+}
