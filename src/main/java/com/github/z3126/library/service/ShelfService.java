@@ -2,6 +2,7 @@ package com.github.z3126.library.service;
 
 import com.github.z3126.library.api.ApiException;
 import com.github.z3126.library.dto.BookDtos.BookCreateRequest;
+import com.github.z3126.library.dto.BookDtos.BookPage;
 import com.github.z3126.library.dto.BookDtos.BookUpdateRequest;
 import com.github.z3126.library.dto.BookDtos.BookView;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -9,7 +10,6 @@ import org.springframework.stereotype.Service;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.text.Collator;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -32,6 +32,13 @@ public class ShelfService {
     private static final Set<String> CATEGORY_SET = Set.copyOf(CATEGORIES);
     private static final Set<String> STATUS_SET = Set.copyOf(STATUSES);
     private static final Set<String> PALETTE_SET = Set.copyOf(PALETTES);
+    private static final Set<String> SORT_SET = Set.of("recent", "title", "rating");
+    /** 分页模式默认每页条数与上限。 */
+    public static final int DEFAULT_PAGE_SIZE = 20;
+    public static final int MAX_PAGE_SIZE = 100;
+    /** 搜索关键词最大长度（前缀匹配，过长直接 400 而不是静默截断）。 */
+    private static final int MAX_SEARCH_LENGTH = 40;
+    private static final String COLUMNS = "id, title, author, category, status, rating, palette, note, added_at";
 
     private final JdbcTemplate jdbcTemplate;
 
@@ -39,30 +46,135 @@ public class ShelfService {
         this.jdbcTemplate = jdbcTemplate;
     }
 
+    /**
+     * 兼容旧接口：无 page/size 参数时返回完整数组。
+     * 排序已全部下推到 SQL（title 使用拼音排序键 title_sort），不再在内存中用 Collator 全量排序。
+     */
     public List<BookView> list(long userId, String query, String status, String sort) {
+        Filter filter = validate(status, sort, query);
+        StringBuilder sql = new StringBuilder("SELECT " + COLUMNS + " FROM reader_books WHERE user_id = ?");
+        List<Object> params = new ArrayList<>();
+        params.add(userId);
+        filter.applyLegacy(sql, params);
+        sql.append(orderBy(filter.sort()));
+        return jdbcTemplate.query(sql.toString(), (rs, rowNum) -> mapBook(rs), params.toArray());
+    }
+
+    /**
+     * 分页查询：总数与当前页数据均来自真实 SQL（COUNT(*) 与 LIMIT/OFFSET），搜索/筛选/排序全部下推。
+     * page 从 1 开始；size 缺省 20、上限 100；越界或非数字返回 400（fields.page / fields.size）。
+     * q 为前缀搜索（标题、作者或拼音排序键以 q 开头，配合 B-tree 索引可走范围扫描）；
+     * 若未传 q 而传了旧参数 query，则按旧语义（按空白分词、各词在标题/作者/分类/笔记中以包含方式命中）下推到 SQL。
+     */
+    public BookPage page(long userId, String query, String q, String status, String sort, Integer page, Integer size) {
         Map<String, String> errors = new LinkedHashMap<>();
         String normalizedStatus = status == null ? "" : status.trim();
         if (!normalizedStatus.isEmpty() && !STATUS_SET.contains(normalizedStatus)) {
             errors.put("status", "状态筛选只能为 want、reading 或 read");
         }
         String normalizedSort = sort == null || sort.isBlank() ? "recent" : sort.trim();
-        if (!Set.of("recent", "title", "rating").contains(normalizedSort)) {
+        if (!SORT_SET.contains(normalizedSort)) {
+            errors.put("sort", "排序方式只能为 recent、title 或 rating");
+        }
+        int effectivePage = page == null ? 1 : page;
+        int effectiveSize = size == null ? DEFAULT_PAGE_SIZE : size;
+        if (effectivePage < 1) {
+            errors.put("page", "页码必须为大于等于 1 的整数");
+        }
+        if (effectiveSize < 1 || effectiveSize > MAX_PAGE_SIZE) {
+            errors.put("size", "每页数量需为 1–" + MAX_PAGE_SIZE + " 的整数");
+        }
+        String keyword = q == null ? "" : q.trim();
+        if (keyword.length() > MAX_SEARCH_LENGTH) {
+            errors.put("q", "搜索关键词不能超过 " + MAX_SEARCH_LENGTH + " 个字符");
+        }
+        if (!errors.isEmpty()) {
+            throw ApiException.validation(errors);
+        }
+        Filter filter = new Filter(normalizedSort, normalizedStatus, query, keyword);
+
+        StringBuilder where = new StringBuilder(" FROM reader_books WHERE user_id = ?");
+        List<Object> params = new ArrayList<>();
+        params.add(userId);
+        filter.applyPaged(where, params);
+
+        Long totalValue = jdbcTemplate.queryForObject("SELECT COUNT(*)" + where, Long.class, params.toArray());
+        long total = totalValue == null ? 0L : totalValue;
+
+        StringBuilder sql = new StringBuilder("SELECT " + COLUMNS + where);
+        sql.append(orderBy(normalizedSort)).append(" LIMIT ? OFFSET ?");
+        List<Object> pageParams = new ArrayList<>(params);
+        pageParams.add(effectiveSize);
+        pageParams.add((long) (effectivePage - 1) * effectiveSize);
+        List<BookView> items = jdbcTemplate.query(sql.toString(), (rs, rowNum) -> mapBook(rs), pageParams.toArray());
+        int totalPages = total == 0 ? 0 : (int) ((total + effectiveSize - 1) / effectiveSize);
+        return new BookPage(items, effectivePage, effectiveSize, total, totalPages);
+    }
+
+    private Filter validate(String status, String sort, String query) {
+        Map<String, String> errors = new LinkedHashMap<>();
+        String normalizedStatus = status == null ? "" : status.trim();
+        if (!normalizedStatus.isEmpty() && !STATUS_SET.contains(normalizedStatus)) {
+            errors.put("status", "状态筛选只能为 want、reading 或 read");
+        }
+        String normalizedSort = sort == null || sort.isBlank() ? "recent" : sort.trim();
+        if (!SORT_SET.contains(normalizedSort)) {
             errors.put("sort", "排序方式只能为 recent、title 或 rating");
         }
         if (!errors.isEmpty()) {
             throw ApiException.validation(errors);
         }
+        return new Filter(normalizedSort, normalizedStatus, query, null);
+    }
 
-        StringBuilder sql = new StringBuilder(
-                "SELECT id, title, author, category, status, rating, palette, note, added_at FROM reader_books WHERE user_id = ?");
-        List<Object> params = new ArrayList<>();
-        params.add(userId);
-        if (!normalizedStatus.isEmpty()) {
-            sql.append(" AND status = ?");
-            params.add(normalizedStatus);
+    /** 排序白名单到 SQL 片段的唯一映射，绝不拼接用户输入。 */
+    private static String orderBy(String sort) {
+        return switch (sort) {
+            case "title" -> " ORDER BY title_sort ASC, added_at DESC, id DESC";
+            case "rating" -> " ORDER BY CASE WHEN rating IS NULL THEN 1 ELSE 0 END ASC, rating DESC, added_at DESC, id DESC";
+            default -> " ORDER BY added_at DESC, id DESC";
+        };
+    }
+
+    private static String likePrefixPattern(String value) {
+        return escapeLike(value.toLowerCase(Locale.ROOT)) + "%";
+    }
+
+    /** 已经过校验的查询条件。 */
+    private record Filter(String sort, String status, String query, String q) {
+
+        void applyLegacy(StringBuilder sql, List<Object> params) {
+            appendStatus(sql, params);
+            appendLegacyQuery(sql, params);
         }
-        if (query != null && !query.isBlank()) {
-            // 关键词按空白分词，多个词之间是 AND；每个词需命中书名/作者/分类/笔记之一。
+
+        void applyPaged(StringBuilder sql, List<Object> params) {
+            appendStatus(sql, params);
+            if (!q.isEmpty()) {
+                // 前缀匹配：LOWER(列) LIKE 'q%' 对大小写不敏感（H2/MySQL 均走范围扫描），拼音键 title_sort 已是小写。
+                String pattern = likePrefixPattern(q);
+                sql.append(" AND (LOWER(title) LIKE ? ESCAPE '!' OR LOWER(author) LIKE ? ESCAPE '!'"
+                        + " OR title_sort LIKE ? ESCAPE '!')");
+                params.add(pattern);
+                params.add(pattern);
+                params.add(pattern);
+            } else {
+                appendLegacyQuery(sql, params);
+            }
+        }
+
+        private void appendStatus(StringBuilder sql, List<Object> params) {
+            if (!status.isEmpty()) {
+                sql.append(" AND status = ?");
+                params.add(status);
+            }
+        }
+
+        private void appendLegacyQuery(StringBuilder sql, List<Object> params) {
+            if (query == null || query.isBlank()) {
+                return;
+            }
+            // 旧参数 query：按空白分词，多个词之间是 AND；每个词需在书名/作者/分类/笔记之一中以包含方式命中。
             for (String token : query.trim().split("\\s+")) {
                 String pattern = "%" + escapeLike(token.toLowerCase(Locale.ROOT)) + "%";
                 sql.append(" AND (LOWER(title) LIKE ? ESCAPE '!' OR LOWER(author) LIKE ? ESCAPE '!'"
@@ -73,40 +185,6 @@ public class ShelfService {
                 params.add(pattern);
             }
         }
-        sql.append(" ORDER BY added_at DESC, id DESC");
-        List<BookView> books = new ArrayList<>(jdbcTemplate.query(sql.toString(), (rs, rowNum) -> mapBook(rs), params.toArray()));
-
-        if ("title".equals(normalizedSort)) {
-            // 中文书名按拼音排序（JDK 自带 zh_CN Collator），避免按 Unicode 码点得到无意义顺序。
-            Collator collator = Collator.getInstance(Locale.CHINA);
-            books.sort((a, b) -> {
-                int byTitle = collator.compare(a.title(), b.title());
-                if (byTitle != 0) {
-                    return byTitle;
-                }
-                int byAdded = Long.compare(b.addedAt(), a.addedAt());
-                return byAdded != 0 ? byAdded : b.id().compareTo(a.id());
-            });
-        } else if ("rating".equals(normalizedSort)) {
-            // 评分降序，未评分排最后；同分按加入时间倒序。
-            books.sort((a, b) -> {
-                if (a.rating() == null && b.rating() != null) {
-                    return 1;
-                }
-                if (a.rating() != null && b.rating() == null) {
-                    return -1;
-                }
-                if (a.rating() != null) {
-                    int byRating = Integer.compare(b.rating(), a.rating());
-                    if (byRating != 0) {
-                        return byRating;
-                    }
-                }
-                int byAdded = Long.compare(b.addedAt(), a.addedAt());
-                return byAdded != 0 ? byAdded : b.id().compareTo(a.id());
-            });
-        }
-        return books;
     }
 
     public BookView create(long userId, BookCreateRequest request) {
@@ -142,9 +220,9 @@ public class ShelfService {
         String id = UUID.randomUUID().toString();
         long now = System.currentTimeMillis();
         jdbcTemplate.update(
-                "INSERT INTO reader_books (id, user_id, title, author, category, status, rating, palette, note, added_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                id, userId, title, author, category, status, effectiveRating, palette, note, now);
+                "INSERT INTO reader_books (id, user_id, title, title_sort, author, category, status, rating, palette, note, added_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                id, userId, title, TitleSort.key(title), author, category, status, effectiveRating, palette, note, now);
         return new BookView(id, title, author, category, status, effectiveRating, palette, note, now);
     }
 
@@ -234,9 +312,9 @@ public class ShelfService {
 
         Integer effectiveRating = "read".equals(status) ? rating : null;
         int changed = jdbcTemplate.update(
-                "UPDATE reader_books SET title = ?, author = ?, category = ?, status = ?, rating = ?, palette = ?, note = ? "
+                "UPDATE reader_books SET title = ?, title_sort = ?, author = ?, category = ?, status = ?, rating = ?, palette = ?, note = ? "
                         + "WHERE id = ? AND user_id = ?",
-                title, author, category, status, effectiveRating, palette, note, id, userId);
+                title, TitleSort.key(title), author, category, status, effectiveRating, palette, note, id, userId);
         if (changed == 0) {
             throw ApiException.notFound("图书不存在");
         }

@@ -1,6 +1,7 @@
 package com.github.z3126.library.api;
 
 import com.github.z3126.library.dto.BookDtos.BookCreateRequest;
+import com.github.z3126.library.dto.BookDtos.BookPage;
 import com.github.z3126.library.dto.BookDtos.BookUpdateRequest;
 import com.github.z3126.library.dto.BookDtos.BookView;
 import com.github.z3126.library.security.AuthUser;
@@ -33,12 +34,27 @@ public class ShelfController {
         this.shelfService = shelfService;
     }
 
+    /**
+     * 书架查询（两种响应形态）：
+     * - 不带 page 与 size：返回旧的完整数组 BookView[]（兼容既有前端）；
+     * - 带 page 或 size 任一参数：返回分页信封 BookPage {items, page, size, total, totalPages}。
+     * 排序始终在 SQL 中完成：sort=recent（added_at 倒序，默认）| title（书名拼音升序）| rating（评分降序，未评分最后）。
+     * 分页模式下的 q 为前缀搜索（标题/作者/拼音）；旧参数 query（标题/作者/分类/笔记包含匹配）仍可用。
+     */
     @GetMapping
-    public List<BookView> list(@AuthenticationPrincipal AuthUser user,
-                               @RequestParam(required = false) String query,
-                               @RequestParam(required = false) String status,
-                               @RequestParam(required = false) String sort) {
-        return shelfService.list(user.id(), query, status, sort);
+    public Object list(@AuthenticationPrincipal AuthUser user,
+                       @RequestParam(required = false) Integer page,
+                       @RequestParam(required = false) Integer size,
+                       @RequestParam(required = false) String query,
+                       @RequestParam(required = false) String q,
+                       @RequestParam(required = false) String status,
+                       @RequestParam(required = false) String sort) {
+        if (page == null && size == null) {
+            List<BookView> books = shelfService.list(user.id(), query, status, sort);
+            return books;
+        }
+        BookPage result = shelfService.page(user.id(), query, q, status, sort, page, size);
+        return result;
     }
 
     @PostMapping

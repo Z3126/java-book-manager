@@ -34,6 +34,22 @@ public class ApiExceptionHandler {
         return ResponseEntity.status(ex.getStatus()).body(new ApiError(ex.getMessage(), ex.getFields()));
     }
 
+    /**
+     * 429 限流响应：Retry-After 响应头（秒）与 JSON 中 retryAfter/retryAfterSeconds（秒）/retryAfterUnit 保持一致。
+     */
+    @ExceptionHandler(RateLimitException.class)
+    public ResponseEntity<Map<String, Object>> handleRateLimit(RateLimitException ex) {
+        long seconds = Math.max(1L, ex.getRetryAfterSeconds());
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", ex.getMessage());
+        body.put("retryAfter", seconds);
+        body.put("retryAfterSeconds", seconds);
+        body.put("retryAfterUnit", "seconds");
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .header(HttpHeaders.RETRY_AFTER, Long.toString(seconds))
+                .body(body);
+    }
+
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<ApiError> handleUnreadable(HttpMessageNotReadableException ex) {
         return badRequest("请求体不是合法的 JSON，或字段类型不正确", null);

@@ -2,10 +2,12 @@ package com.github.z3126.library.api;
 
 import com.github.z3126.library.dto.AuthDtos.AuthResponse;
 import com.github.z3126.library.dto.AuthDtos.LoginRequest;
+import com.github.z3126.library.dto.AuthDtos.LogoutAllResponse;
 import com.github.z3126.library.dto.AuthDtos.RegisterRequest;
 import com.github.z3126.library.dto.AuthDtos.UserView;
 import com.github.z3126.library.security.AuthUser;
 import com.github.z3126.library.service.AuthService;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -36,8 +38,9 @@ public class AuthController {
     }
 
     @PostMapping("/login")
-    public AuthResponse login(@RequestBody LoginRequest request) {
-        return authService.login(request);
+    public AuthResponse login(@RequestBody LoginRequest request, HttpServletRequest httpRequest) {
+        String clientIp = httpRequest.getRemoteAddr();
+        return authService.login(request, clientIp == null || clientIp.isBlank() ? "unknown" : clientIp);
     }
 
     @GetMapping("/me")
@@ -51,5 +54,11 @@ public class AuthController {
     public void logout(Authentication authentication) {
         Object details = authentication.getDetails();
         authService.logout(details instanceof String hash ? hash : null);
+    }
+
+    /** 撤销当前用户全部令牌（所有设备/会话），返回撤销数量；本请求所用令牌也随即失效。 */
+    @PostMapping("/logout-all")
+    public LogoutAllResponse logoutAll(@AuthenticationPrincipal AuthUser user) {
+        return authService.logoutAll(user);
     }
 }

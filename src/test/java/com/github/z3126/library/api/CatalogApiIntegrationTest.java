@@ -27,7 +27,8 @@ class CatalogApiIntegrationTest extends ApiTestSupport {
 
     @Test
     void catalogCrudNormalizesIsbnAndPersistsInventory() {
-        Registration user = registerFresh();
+        // 馆藏写操作仅 admin：测试用普通注册用户提升为 admin，覆盖完整 CRUD 业务行为。
+        Registration user = registerAdmin();
         Response created = post("/api/catalog/books", user.token(),
                 catalogBook("  三体  ", " 刘慈欣 ", " 科幻 ", "978-7-5366-9293-0", 23, 12));
         assertThat(created.status()).as(created.body()).isEqualTo(201);
@@ -75,7 +76,7 @@ class CatalogApiIntegrationTest extends ApiTestSupport {
 
     @Test
     void catalogAllowsMultipleBooksWithoutIsbnAndDefaultsBlankCategory() {
-        Registration user = registerFresh();
+        Registration user = registerAdmin();
         Response first = post("/api/catalog/books", user.token(), catalogBook("无 ISBN 一号", "作者", "", null, 0, 0));
         assertThat(first.status()).as(first.body()).isEqualTo(201);
         assertThat(json(first).path("isbn").isNull()).isTrue();
@@ -99,7 +100,7 @@ class CatalogApiIntegrationTest extends ApiTestSupport {
 
     @Test
     void duplicateIsbnIsRejectedWith409OnCreateAndUpdate() {
-        Registration user = registerFresh();
+        Registration user = registerAdmin();
         String isbn = uniqueIsbn13();
         Response first = post("/api/catalog/books", user.token(), catalogBook("原始馆藏", "作者甲", "计算机", isbn, 10, 1));
         assertThat(first.status()).as(first.body()).isEqualTo(201);
@@ -139,7 +140,7 @@ class CatalogApiIntegrationTest extends ApiTestSupport {
 
     @Test
     void catalogValidatesFieldsInventoryAndRejectsUnknownProperties() {
-        Registration user = registerFresh();
+        Registration user = registerAdmin();
         String token = user.token();
         String isbn = uniqueIsbn13();
 
@@ -190,8 +191,9 @@ class CatalogApiIntegrationTest extends ApiTestSupport {
 
     @Test
     void catalogInventoryIsSeparateFromPersonalShelvesAndRequiresAuthentication() {
-        Registration alice = registerFresh();
-        Registration bob = registerFresh();
+        Registration alice = registerAdmin();
+        // bob 同为 admin，用于验证馆藏的 ISBN 唯一性跨用户生效；普通读者被拒的场景见 catalogWritesRequireAdminRole。
+        Registration bob = registerAdmin();
         String isbn = uniqueIsbn13();
         Response created = post("/api/catalog/books", alice.token(),
                 catalogBook("馆藏独立的书", "馆藏作者", "文学", isbn, 45.6, 3));
@@ -222,5 +224,49 @@ class CatalogApiIntegrationTest extends ApiTestSupport {
         assertError(post("/api/catalog/books", null,
                 catalogBook("匿名的馆藏", "作者", "文学", uniqueIsbn13(), 1, 1)), 401);
         assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM books WHERE title = ?", Integer.class, "匿名的馆藏")).isZero();
+    }
+
+    @Test
+    void catalogWritesRequireAdminRoleAndReadersStayForbidden() {
+        Registration reader = registerFresh();
+        assertThat(json(get("/api/auth/me", reader.token())).path("role").asText()).isEqualTo("reader");
+
+        // 普通读者（默认 role=reader）：写馆藏一律 403，即使请求体/路径本身非法也不会先执行业务校验。
+        String isbn = uniqueIsbn13();
+        JsonNode deniedCreate = assertError(post("/api/catalog/books", reader.token(),
+                catalogBook("读者越权新增", "作者", "文学", isbn, 10, 1)), 403);
+        assertThat(deniedCreate.path("error").asText()).isNotBlank();
+        assertError(put("/api/catalog/books/1", reader.token(), Map.of("stock", 1)), 403);
+        assertError(delete("/api/catalog/books/1", reader.token()), 403);
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM books WHERE isbn = ?", Integer.class, isbn)).isZero();
+
+        // 读者仍可读取共享馆藏与个人书架。
+        assertThat(get("/api/catalog/books", reader.token()).status()).isEqualTo(200);
+        assertThat(get("/api/books", reader.token()).status()).isEqualTo(200);
+
+        // 提升为 admin 后同一令牌立即获得写权限（角色每次请求从数据库读取）。
+        promoteToAdmin(reader.userId());
+        assertThat(json(get("/api/auth/me", reader.token())).path("role").asText()).isEqualTo("admin");
+        Response created = post("/api/catalog/books", reader.token(),
+                catalogBook("管理员新增", "作者", "文学", isbn, 10, 1));
+        assertThat(created.status()).as(created.body()).isEqualTo(201);
+        long id = json(created).path("id").asLong();
+        assertThat(put("/api/catalog/books/" + id, reader.token(), Map.of("stock", 7)).status()).isEqualTo(200);
+        assertThat(delete("/api/catalog/books/" + id, reader.token()).status()).isEqualTo(204);
+    }
+
+    @Test
+    void demoAccountIsAdminAndCanWriteCatalog() {
+        Response login = post("/api/auth/login", null, Map.of("username", "demo", "password", "demo1234"));
+        assertThat(login.status()).as(login.body()).isEqualTo(200);
+        JsonNode body = json(login);
+        assertThat(body.path("user").path("role").asText()).as("演示账户仅通过 demo 初始化器创建为 admin").isEqualTo("admin");
+        String token = body.path("token").asText();
+        String isbn = uniqueIsbn13();
+        Response created = post("/api/catalog/books", token, catalogBook("演示管理员新增", "作者", "其他", isbn, 1, 1));
+        assertThat(created.status()).as(created.body()).isEqualTo(201);
+        long id = json(created).path("id").asLong();
+        assertThat(put("/api/catalog/books/" + id, token, Map.of("stock", 2)).status()).isEqualTo(200);
+        assertThat(delete("/api/catalog/books/" + id, token).status()).isEqualTo(204);
     }
 }

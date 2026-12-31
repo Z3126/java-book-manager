@@ -12,7 +12,9 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * 从 {@code Authorization: Bearer <token>} 解析用户并写入 SecurityContext。
@@ -38,8 +40,12 @@ public class TokenAuthenticationFilter extends OncePerRequestFilter {
             if (!token.isEmpty() && !token.contains(" ")) {
                 AuthUser user = tokenService.authenticate(token);
                 if (user != null) {
+                    List<SimpleGrantedAuthority> authorities = new ArrayList<>();
+                    // 保留历史 ROLE_USER，同时按数据库 role 列授予 ROLE_READER / ROLE_ADMIN。
+                    authorities.add(new SimpleGrantedAuthority("ROLE_USER"));
+                    authorities.add(new SimpleGrantedAuthority("ROLE_" + user.role().toUpperCase(Locale.ROOT)));
                     UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(
-                            user, null, List.of(new SimpleGrantedAuthority("ROLE_USER")));
+                            user, null, authorities);
                     // 仅保存令牌哈希，供登出时定位并删除当前令牌（不把明文令牌放进上下文）。
                     authentication.setDetails(TokenService.sha256Hex(token));
                     SecurityContext context = SecurityContextHolder.createEmptyContext();

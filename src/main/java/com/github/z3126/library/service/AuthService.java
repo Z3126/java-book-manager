@@ -1,8 +1,10 @@
 package com.github.z3126.library.service;
 
 import com.github.z3126.library.api.ApiException;
+import com.github.z3126.library.api.RateLimitException;
 import com.github.z3126.library.dto.AuthDtos.AuthResponse;
 import com.github.z3126.library.dto.AuthDtos.LoginRequest;
+import com.github.z3126.library.dto.AuthDtos.LogoutAllResponse;
 import com.github.z3126.library.dto.AuthDtos.RegisterRequest;
 import com.github.z3126.library.dto.AuthDtos.UserView;
 import com.github.z3126.library.security.AuthUser;
@@ -31,15 +33,20 @@ public class AuthService {
 
     private static final Pattern USERNAME_PATTERN = Pattern.compile("^[A-Za-z0-9_]+$");
     private static final String LOGIN_FAILED_MESSAGE = "用户名或密码不正确";
+    private static final String LOGIN_LIMITED_MESSAGE = "登录失败次数过多，请稍后再试";
+    private static final String DEFAULT_ROLE = "reader";
 
     private final JdbcTemplate jdbcTemplate;
     private final PasswordEncoder passwordEncoder;
     private final TokenService tokenService;
+    private final LoginRateLimiter loginRateLimiter;
 
-    public AuthService(JdbcTemplate jdbcTemplate, PasswordEncoder passwordEncoder, TokenService tokenService) {
+    public AuthService(JdbcTemplate jdbcTemplate, PasswordEncoder passwordEncoder, TokenService tokenService,
+                       LoginRateLimiter loginRateLimiter) {
         this.jdbcTemplate = jdbcTemplate;
         this.passwordEncoder = passwordEncoder;
         this.tokenService = tokenService;
+        this.loginRateLimiter = loginRateLimiter;
     }
 
     public AuthResponse register(RegisterRequest request) {
@@ -87,12 +94,13 @@ public class AuthService {
             KeyHolder keyHolder = new GeneratedKeyHolder();
             jdbcTemplate.update(connection -> {
                 PreparedStatement ps = connection.prepareStatement(
-                        "INSERT INTO users (username, password_hash, display_name, created_at) VALUES (?, ?, ?, ?)",
+                        "INSERT INTO users (username, password_hash, display_name, created_at, role) VALUES (?, ?, ?, ?, ?)",
                         new String[]{"id"});
                 ps.setString(1, username);
                 ps.setString(2, passwordHash);
                 ps.setString(3, displayName);
                 ps.setLong(4, now);
+                ps.setString(5, DEFAULT_ROLE);
                 return ps;
             }, keyHolder);
             Number key = keyHolder.getKey();
@@ -106,10 +114,11 @@ public class AuthService {
         }
 
         IssuedToken issued = tokenService.issue(userId);
-        return new AuthResponse(issued.token(), issued.expiresAt(), new UserView(userId, username, displayName));
+        return new AuthResponse(issued.token(), issued.expiresAt(),
+                new UserView(userId, username, displayName, DEFAULT_ROLE));
     }
 
-    public AuthResponse login(LoginRequest request) {
+    public AuthResponse login(LoginRequest request, String clientIp) {
         Map<String, String> errors = new LinkedHashMap<>();
         String rawUsername = request.username();
         String password = request.password();
@@ -124,29 +133,44 @@ public class AuthService {
         }
 
         String username = rawUsername.trim();
+        // 锁定期内直接 429：即使密码正确也不校验、不签发、不延长窗口。
+        long retryAfterSeconds = loginRateLimiter.retryAfterSeconds(username, clientIp);
+        if (retryAfterSeconds > 0) {
+            throw new RateLimitException(LOGIN_LIMITED_MESSAGE, retryAfterSeconds);
+        }
+
         List<UserRow> rows = jdbcTemplate.query(
-                "SELECT id, username, display_name, password_hash FROM users WHERE LOWER(username) = LOWER(?)",
+                "SELECT id, username, display_name, password_hash, role FROM users WHERE LOWER(username) = LOWER(?)",
                 (rs, rowNum) -> new UserRow(rs.getLong("id"), rs.getString("username"),
-                        rs.getString("display_name"), rs.getString("password_hash")),
+                        rs.getString("display_name"), rs.getString("password_hash"), rs.getString("role")),
                 username);
         UserRow row = rows.isEmpty() ? null : rows.get(0);
         // 未知用户名与错误密码返回完全一致的消息，避免枚举账号。
         if (row == null || !passwordMatches(password, row.passwordHash())) {
+            // 失败按（用户名, 客户端 IP）计数；第 5 次失败后锁定到窗口结束，第 6 次起返回 429。
+            loginRateLimiter.recordFailure(username, clientIp);
             throw ApiException.unauthorized(LOGIN_FAILED_MESSAGE);
         }
 
+        // 登录成功清除该键的失败记录。
+        loginRateLimiter.clear(username, clientIp);
         IssuedToken issued = tokenService.issue(row.id());
         return new AuthResponse(issued.token(), issued.expiresAt(),
-                new UserView(row.id(), row.username(), row.displayName()));
+                new UserView(row.id(), row.username(), row.displayName(), row.role()));
     }
 
     public UserView me(AuthUser user) {
-        return new UserView(user.id(), user.username(), user.displayName());
+        return new UserView(user.id(), user.username(), user.displayName(), user.role());
     }
 
     /** 撤销当前请求所用令牌（幂等；重复调用或已被撤销时由安全链提前返回 401）。 */
     public void logout(String currentTokenHash) {
         tokenService.revokeByHash(currentTokenHash);
+    }
+
+    /** 撤销当前用户的全部令牌（包括本次请求所用令牌），返回撤销数量；旧令牌随即 401。 */
+    public LogoutAllResponse logoutAll(AuthUser user) {
+        return new LogoutAllResponse(tokenService.revokeAllByUserId(user.id()));
     }
 
     private boolean passwordMatches(String rawPassword, String encodedPassword) {
@@ -158,6 +182,6 @@ public class AuthService {
         }
     }
 
-    private record UserRow(long id, String username, String displayName, String passwordHash) {
+    private record UserRow(long id, String username, String displayName, String passwordHash, String role) {
     }
 }

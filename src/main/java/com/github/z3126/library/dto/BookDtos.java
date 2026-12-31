@@ -3,6 +3,7 @@ package com.github.z3126.library.dto;
 import com.fasterxml.jackson.annotation.JsonSetter;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -20,6 +21,14 @@ public final class BookDtos {
 
     public record BookCreateRequest(String title, String author, String category, String status,
                                     Integer rating, String palette, String note) {
+    }
+
+    /**
+     * 分页响应信封（仅当请求带 page 或 size 参数时返回）：
+     * page 从 1 开始；size 为请求的每页数量（缺省 20，最大 100）；total 为满足筛选条件的总条数；
+     * totalPages = ceil(total / size)，total 为 0 时为 0。
+     */
+    public record BookPage(List<BookView> items, int page, int size, long total, int totalPages) {
     }
 
     /**

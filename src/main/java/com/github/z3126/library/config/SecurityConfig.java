@@ -50,6 +50,16 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/auth/register", "/api/auth/login").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/health", "/api/ebooks").permitAll()
+                        // OpenAPI 文档与接口说明公开只读；Swagger UI 仅用于本地/演示，不暴露任何数据写能力。
+                        .requestMatchers(HttpMethod.GET, "/v3/api-docs", "/v3/api-docs/**",
+                                "/swagger-ui.html", "/swagger-ui/**").permitAll()
+                        // 可观测性边界：health 公开（仅聚合状态，不展示细节）；info/metrics 仅 ROLE_ADMIN。
+                        .requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll()
+                        .requestMatchers("/actuator/metrics", "/actuator/metrics/**", "/actuator/info").hasRole("ADMIN")
+                        // 馆藏目录写操作仅管理员（ROLE_ADMIN，来自 users.role=admin）；读操作仍要求登录。
+                        .requestMatchers(HttpMethod.POST, "/api/catalog/books").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.PUT, "/api/catalog/books/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.DELETE, "/api/catalog/books/**").hasRole("ADMIN")
                         .requestMatchers("/error").permitAll()
                         .anyRequest().authenticated())
                 .exceptionHandling(ex -> ex

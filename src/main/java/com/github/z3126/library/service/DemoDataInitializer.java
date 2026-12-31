@@ -4,6 +4,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.jdbc.support.KeyHolder;
@@ -28,6 +29,7 @@ import java.util.UUID;
  * 本类不会把口令写入日志。</p>
  */
 @Component("demoDataInitializer")
+@ConditionalOnProperty(name = "app.demo-data.enabled", havingValue = "true", matchIfMissing = false)
 public class DemoDataInitializer implements ApplicationRunner {
 
     private static final Logger log = LoggerFactory.getLogger(DemoDataInitializer.class);
@@ -84,12 +86,14 @@ public class DemoDataInitializer implements ApplicationRunner {
         KeyHolder keyHolder = new GeneratedKeyHolder();
         jdbcTemplate.update(connection -> {
             PreparedStatement ps = connection.prepareStatement(
-                    "INSERT INTO users (username, password_hash, display_name, created_at) VALUES (?, ?, ?, ?)",
+                    "INSERT INTO users (username, password_hash, display_name, created_at, role) VALUES (?, ?, ?, ?, ?)",
                     new String[]{"id"});
             ps.setString(1, DEMO_USERNAME);
             ps.setString(2, passwordHash);
             ps.setString(3, DEMO_DISPLAY_NAME);
             ps.setLong(4, now);
+            // 演示账户是唯一被赋予 admin 角色的初始账户，用于演示馆藏写操作；仅由本演示初始化器创建。
+            ps.setString(5, "admin");
             return ps;
         }, keyHolder);
         Number key = keyHolder.getKey();
@@ -113,22 +117,23 @@ public class DemoDataInitializer implements ApplicationRunner {
                                Integer rating, String palette, String note, long addedAt) {
         jdbcTemplate.update(connection -> {
             PreparedStatement ps = connection.prepareStatement(
-                    "INSERT INTO reader_books (id, user_id, title, author, category, status, rating, palette, note, added_at) "
-                            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                    "INSERT INTO reader_books (id, user_id, title, title_sort, author, category, status, rating, palette, note, added_at) "
+                            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
             ps.setString(1, UUID.randomUUID().toString());
             ps.setLong(2, userId);
             ps.setString(3, title);
-            ps.setString(4, author);
-            ps.setString(5, category);
-            ps.setString(6, status);
+            ps.setString(4, TitleSort.key(title));
+            ps.setString(5, author);
+            ps.setString(6, category);
+            ps.setString(7, status);
             if (rating == null) {
-                ps.setNull(7, Types.INTEGER);
+                ps.setNull(8, Types.INTEGER);
             } else {
-                ps.setInt(7, rating);
+                ps.setInt(8, rating);
             }
-            ps.setString(8, palette);
-            ps.setString(9, note);
-            ps.setLong(10, addedAt);
+            ps.setString(9, palette);
+            ps.setString(10, note);
+            ps.setLong(11, addedAt);
             return ps;
         });
     }

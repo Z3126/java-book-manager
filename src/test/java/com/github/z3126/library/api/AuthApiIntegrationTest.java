@@ -28,14 +28,15 @@ class AuthApiIntegrationTest extends ApiTestSupport {
                 .isBetween(before + 7 * 86_400_000L - 5_000L, after + 7 * 86_400_000L + 5_000L);
 
         JsonNode user = body.path("user");
-        assertExactFields(user, "id", "username", "displayName");
+        assertExactFields(user, "id", "username", "displayName", "role");
         assertThat(user.path("id").asLong()).isPositive();
         assertThat(user.path("username").asText()).isEqualTo(username);
         assertThat(user.path("displayName").asText()).isEqualTo("新读者");
+        assertThat(user.path("role").asText()).as("注册用户默认角色必须是 reader，请求体中的 role 被忽略并拒绝").isEqualTo("reader");
 
         Response me = get("/api/auth/me", token);
         assertThat(me.status()).as(me.body()).isEqualTo(200);
-        assertExactFields(json(me), "id", "username", "displayName");
+        assertExactFields(json(me), "id", "username", "displayName", "role");
         assertThat(json(me)).isEqualTo(user);
 
         Response shelf = get("/api/books", token);

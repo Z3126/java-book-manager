@@ -19,15 +19,71 @@ spring:
       maximum-pool-size: 10
   sql:
     init:
-      mode: always
-      encoding: UTF-8
-      continue-on-error: false
+      # 运行路径只走 Flyway，禁止 Spring 再自动执行 schema.sql / data.sql
+      mode: never
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    encoding: UTF-8
+    # 已有旧库（有业务表、没有 flyway_schema_history）时建立基线并标记 V1 已应用，随后执行 V2+
+    baseline-on-migrate: true
+    baseline-version: 1
+    baseline-description: baseline
   jackson:
     deserialization:
       fail-on-unknown-properties: true
     time-zone: Asia/Shanghai
+  task:
+    scheduling:
+      pool:
+        size: 1
+
+app:
+  demo-data:
+    # 默认（本机 H2）创建公开演示账户；mysql/mariadb profile 默认关闭。可用 DEMO_DATA_ENABLED 覆盖。
+    enabled: ${DEMO_DATA_ENABLED:true}
+  tokens:
+    # 每个用户最多保留的活跃令牌数，超出时逐出最旧令牌
+    max-per-user: ${TOKEN_MAX_PER_USER:10}
+    # 每日清理过期令牌（Asia/Shanghai 03:30）
+    cleanup-cron: ${TOKEN_CLEANUP_CRON:0 30 3 * * *}
+  login-limit:
+    # 登录失败限流：固定 15 分钟窗口，最多 5 次失败，第 6 次起返回 429 直到窗口结束
+    window-seconds: ${LOGIN_LIMIT_WINDOW_SECONDS:900}
+    max-failures: ${LOGIN_LIMIT_MAX_FAILURES:5}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: never
+      show-components: never
+  info:
+    env:
+      enabled: true
+info:
+  app:
+    name: reading-workspace
+    version: 1.0.0
+
+springdoc:
+  api-docs:
+    enabled: true
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    operations-sorter: alpha
+    tags-sorter: alpha
+  paths-to-match: /api/**
+  packages-to-scan: com.github.z3126.library.api
+  default-produces-media-type: application/json
 
 logging:
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%X{requestId:-}] %logger{36} - %msg%n"
   level:
     root: INFO
     com.github.z3126.library: INFO

@@ -173,6 +173,18 @@ abstract class ApiTestSupport {
         return register(uniqueUsername(), DEFAULT_PASSWORD, "测试读者");
     }
 
+    /** 仅测试用：把已注册用户提升为 admin，以覆盖需要馆藏写权限的旧用例（注册接口本身不能指定角色）。 */
+    protected void promoteToAdmin(long userId) {
+        int updated = jdbcTemplate.update("UPDATE users SET role = 'admin' WHERE id = ?", userId);
+        assertThat(updated).as("测试用户提升为 admin 失败，userId=%s", userId).isEqualTo(1);
+    }
+
+    protected Registration registerAdmin() {
+        Registration user = registerFresh();
+        promoteToAdmin(user.userId());
+        return user;
+    }
+
     protected Map<String, Object> book(String title, String author, String category, String status,
                                        Integer rating, String palette, String note) {
         Map<String, Object> body = new LinkedHashMap<>();
