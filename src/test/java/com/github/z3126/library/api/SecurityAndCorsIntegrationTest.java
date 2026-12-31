@@ -1,7 +1,14 @@
 package com.github.z3126.library.api;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.github.z3126.library.config.ApiCorsFilter;
+import com.github.z3126.library.config.RequestIdFilter;
+import com.github.z3126.library.config.SecurityHeadersFilter;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.annotation.AnnotationUtils;
+import org.springframework.core.annotation.Order;
+import org.springframework.core.env.Environment;
 
 import java.io.IOException;
 import java.net.URI;
@@ -16,6 +23,18 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class SecurityAndCorsIntegrationTest extends ApiTestSupport {
+
+    @Autowired
+    private RequestIdFilter requestIdFilter;
+
+    @Autowired
+    private SecurityHeadersFilter securityHeadersFilter;
+
+    @Autowired
+    private ApiCorsFilter apiCorsFilter;
+
+    @Autowired
+    private Environment environment;
 
     private static final List<String> ALLOWED_ORIGINS = List.of(
             "http://localhost:5173",
@@ -365,5 +384,26 @@ class SecurityAndCorsIntegrationTest extends ApiTestSupport {
         assertCorsRejected(rejectedRegister, "https://evil.example");
         assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM users WHERE username = ?", Integer.class, username))
                 .as("拒绝的跨域请求不应创建用户").isZero();
+    }
+
+    @Test
+    void filtersDeclareStrictlyIncreasingOrderSoRequestIdAndSecurityHeadersWrapCors() {
+        int requestIdOrder = orderOf(requestIdFilter);
+        int securityHeadersOrder = orderOf(securityHeadersFilter);
+        int corsOrder = orderOf(apiCorsFilter);
+        assertThat(requestIdOrder).as("RequestIdFilter 必须在最外层").isLessThan(securityHeadersOrder);
+        assertThat(securityHeadersOrder).as("SecurityHeadersFilter 必须先于 CORS 拒绝执行").isLessThan(corsOrder);
+    }
+
+    private static int orderOf(Object bean) {
+        Order order = AnnotationUtils.findAnnotation(bean.getClass(), Order.class);
+        assertThat(order).as("%s 必须显式声明 @Order", bean.getClass().getSimpleName()).isNotNull();
+        return order.value();
+    }
+
+    @Test
+    void serverUsesGracefulShutdownWithABoundedDrainPhase() {
+        assertThat(environment.getProperty("server.shutdown")).isEqualTo("graceful");
+        assertThat(environment.getProperty("spring.lifecycle.timeout-per-shutdown-phase")).isNotBlank();
     }
 }

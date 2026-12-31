@@ -86,14 +86,16 @@ public class DemoDataInitializer implements ApplicationRunner {
         KeyHolder keyHolder = new GeneratedKeyHolder();
         jdbcTemplate.update(connection -> {
             PreparedStatement ps = connection.prepareStatement(
-                    "INSERT INTO users (username, password_hash, display_name, created_at, role) VALUES (?, ?, ?, ?, ?)",
+                    "INSERT INTO users (username, username_lower, password_hash, display_name, created_at, role) "
+                            + "VALUES (?, ?, ?, ?, ?, ?)",
                     new String[]{"id"});
             ps.setString(1, DEMO_USERNAME);
-            ps.setString(2, passwordHash);
-            ps.setString(3, DEMO_DISPLAY_NAME);
-            ps.setLong(4, now);
+            ps.setString(2, DEMO_USERNAME.toLowerCase(java.util.Locale.ROOT));
+            ps.setString(3, passwordHash);
+            ps.setString(4, DEMO_DISPLAY_NAME);
+            ps.setLong(5, now);
             // 演示账户是唯一被赋予 admin 角色的初始账户，用于演示馆藏写操作；仅由本演示初始化器创建。
-            ps.setString(5, "admin");
+            ps.setString(6, "admin");
             return ps;
         }, keyHolder);
         Number key = keyHolder.getKey();
@@ -117,23 +119,26 @@ public class DemoDataInitializer implements ApplicationRunner {
                                Integer rating, String palette, String note, long addedAt) {
         jdbcTemplate.update(connection -> {
             PreparedStatement ps = connection.prepareStatement(
-                    "INSERT INTO reader_books (id, user_id, title, title_sort, author, category, status, rating, palette, note, added_at) "
-                            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                    "INSERT INTO reader_books (id, user_id, title, title_sort, title_lower, author, author_lower, "
+                            + "category, status, rating, palette, note, added_at, version) "
+                            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)");
             ps.setString(1, UUID.randomUUID().toString());
             ps.setLong(2, userId);
             ps.setString(3, title);
             ps.setString(4, TitleSort.key(title));
-            ps.setString(5, author);
-            ps.setString(6, category);
-            ps.setString(7, status);
+            ps.setString(5, title.toLowerCase(java.util.Locale.ROOT));
+            ps.setString(6, author);
+            ps.setString(7, author.toLowerCase(java.util.Locale.ROOT));
+            ps.setString(8, category);
+            ps.setString(9, status);
             if (rating == null) {
-                ps.setNull(8, Types.INTEGER);
+                ps.setNull(10, Types.INTEGER);
             } else {
-                ps.setInt(8, rating);
+                ps.setInt(10, rating);
             }
-            ps.setString(9, palette);
-            ps.setString(10, note);
-            ps.setLong(11, addedAt);
+            ps.setString(11, palette);
+            ps.setString(12, note);
+            ps.setLong(13, addedAt);
             return ps;
         });
     }

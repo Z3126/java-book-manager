@@ -6,6 +6,7 @@ import com.github.z3126.library.dto.ReaderDtos.NoteUpdateRequest;
 import com.github.z3126.library.dto.ReaderDtos.NoteView;
 import com.github.z3126.library.dto.ReaderDtos.ProgressRequest;
 import com.github.z3126.library.dto.ReaderDtos.ProgressView;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
@@ -40,10 +41,16 @@ public class ReaderService {
 
     private final JdbcTemplate jdbcTemplate;
     private final EbookCatalog ebookCatalog;
+    private final int maxNotesPerUser;
 
-    public ReaderService(JdbcTemplate jdbcTemplate, EbookCatalog ebookCatalog) {
+    public ReaderService(JdbcTemplate jdbcTemplate, EbookCatalog ebookCatalog,
+                         @Value("${app.quota.max-notes:5000}") int maxNotesPerUser) {
+        if (maxNotesPerUser <= 0) {
+            throw new IllegalArgumentException("笔记配额必须为正数");
+        }
         this.jdbcTemplate = jdbcTemplate;
         this.ebookCatalog = ebookCatalog;
+        this.maxNotesPerUser = maxNotesPerUser;
     }
 
     // ---------------------------------------------------------------- 阅读进度
@@ -157,6 +164,12 @@ public class ReaderService {
         }
         if (!errors.isEmpty()) {
             throw ApiException.validation(errors);
+        }
+
+        Integer owned = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM reader_notes WHERE user_id = ?", Integer.class, userId);
+        if (owned != null && owned >= maxNotesPerUser) {
+            throw ApiException.conflict("阅读笔记已达上限（" + maxNotesPerUser + " 条），请先删除部分笔记");
         }
 
         long now = System.currentTimeMillis();

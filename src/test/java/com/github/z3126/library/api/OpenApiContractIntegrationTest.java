@@ -125,7 +125,7 @@ class OpenApiContractIntegrationTest extends ApiTestSupport {
         assertThat(asText(schemas.path("BookPage").path("properties").path("items").path("items").path("$ref")))
                 .isEqualTo("#/components/schemas/BookView");
         assertThat(propertyNames(schemas.path("BookView")))
-                .containsExactlyInAnyOrder("id", "title", "author", "category", "status", "rating", "palette", "note", "addedAt");
+                .containsExactlyInAnyOrder("id", "title", "author", "category", "status", "rating", "palette", "note", "addedAt", "version");
         assertThat(propertyNames(schemas.path("UserView"))).containsExactlyInAnyOrder("id", "username", "displayName", "role");
         assertThat(propertyNames(schemas.path("AuthResponse"))).containsExactlyInAnyOrder("token", "expiresAt", "user");
         assertThat(propertyNames(schemas.path("LogoutAllResponse"))).containsExactlyInAnyOrder("revoked");
@@ -138,6 +138,36 @@ class OpenApiContractIntegrationTest extends ApiTestSupport {
         assertThat(propertyNames(schemas.path("RateLimitError")))
                 .containsExactlyInAnyOrder("error", "retryAfter", "retryAfterSeconds", "retryAfterUnit");
         assertThat(login429.path("description").asText()).contains("Retry-After").contains("15 分钟").contains("5 次");
+        JsonNode register429 = spec.path("paths").path("/api/auth/register").path("post").path("responses").path("429");
+        assertThat(asText(register429.path("content").path("application/json").path("schema").path("$ref")))
+                .isEqualTo("#/components/schemas/RateLimitError");
+        assertThat(register429.path("description").asText()).contains("每小时 10 次").contains("请求过于频繁");
+        assertThat(spec.path("paths").path("/api/auth/login").path("post").path("description").asText())
+                .contains("TRUSTED_PROXIES").contains("60 次");
+        assertThat(asText(schemas.path("RateLimitError").path("description")))
+                .contains("请求过于频繁").contains("Retry-After");
+
+        // D-10/D-13/P-04：仅 PUT 支持 If-Match，配额冲突 409，文案不再声称永远不信任转发头
+        JsonNode putBook = spec.path("paths").path("/api/books/{id}").path("put");
+        List<String> putParams = new ArrayList<>();
+        putBook.path("parameters").forEach(p -> putParams.add(asText(p.path("name"))));
+        assertThat(putParams).contains("If-Match");
+        assertThat(putBook.path("responses").has("412")).isTrue();
+        assertThat(putBook.path("responses").path("412").toString()).contains("ApiError");
+        assertThat(spec.path("paths").path("/api/books").path("post").path("responses").has("409")).isTrue();
+        assertThat(spec.path("paths").path("/api/reader/notes").path("post").path("responses").has("409")).isTrue();
+        assertThat(spec.path("paths").path("/api/catalog/books").path("post").path("responses").has("409")).isTrue();
+        assertThat(spec.path("paths").path("/api/catalog/books/{id}").path("put").path("responses").has("409")).isTrue();
+        assertThat(spec.toString()).contains("TRUSTED_PROXIES").doesNotContain("不信任 X-Forwarded-For");
+        JsonNode queryParam = null;
+        for (JsonNode parameter : booksGet.path("parameters")) {
+            if ("query".equals(asText(parameter.path("name")))) {
+                queryParam = parameter;
+            }
+        }
+        assertThat(queryParam).isNotNull();
+        assertThat(queryParam.path("description").asText()).contains("40 字符").contains("8 个词");
+        assertThat(queryParam.path("description").asText()).doesNotContain("不限");
 
         // 馆藏写操作：仅 admin，reader 403
         for (String method : List.of("post", "put", "delete")) {

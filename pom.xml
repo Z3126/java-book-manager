@@ -123,8 +123,46 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <configuration>
-                    <!-- 本机 JDK 25 运行 Mockito/Spring 测试时需要允许自我 attach；固定在此，mvn test 无需额外参数 -->
-                    <argLine>-Dfile.encoding=UTF-8 -Djdk.attach.allowAttachSelf=true</argLine>
+                    <!-- Mockito 5.14 的 Byte Buddy 1.15 仅声明支持到 JDK 24；在更新 Byte Buddy 前，测试 JVM 显式开启实验性支持。 -->
+                    <argLine>-Dfile.encoding=UTF-8 -Dnet.bytebuddy.experimental=true</argLine>
+                </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-enforcer-plugin</artifactId>
+                <version>3.5.0</version>
+                <executions>
+                    <execution>
+                        <id>enforce-build-runtime</id>
+                        <goals>
+                            <goal>enforce</goal>
+                        </goals>
+                        <configuration>
+                            <rules>
+                                <requireJavaVersion>
+                                    <version>[17,26)</version>
+                                    <message>需要 JDK 17–25（项目以 release 17 编译）。</message>
+                                </requireJavaVersion>
+                                <requireMavenVersion>
+                                    <version>[3.9,)</version>
+                                </requireMavenVersion>
+                            </rules>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <!-- 手动执行 mvn org.owasp:dependency-check-maven:check 做 CVE 扫描；不绑定到默认构建，避免无网/首次下载 NVD 数据拖慢打包。 -->
+            <plugin>
+                <groupId>org.owasp</groupId>
+                <artifactId>dependency-check-maven</artifactId>
+                <version>11.1.1</version>
+                <configuration>
+                    <failBuildOnCVSS>7</failBuildOnCVSS>
+                    <skipTestScope>true</skipTestScope>
+                    <formats>
+                        <format>HTML</format>
+                        <format>JSON</format>
+                    </formats>
                 </configuration>
             </plugin>
             <plugin>

@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+### 安全与数据一致性
+
+- 登录：用户不存在时执行固定 BCrypt 比对，降低响应耗时枚举；注册冲突返回统一 `409`。新增按客户端 IP 的注册（默认每小时 10 次）与登录（默认每 15 分钟 60 次）固定窗口限流，计数持久化在 `auth_rate_limits`，多实例共享；失败登录表与限流桶均有索引并每日清理过期行。
+- 默认配置：演示数据在所有运行 profile 默认关闭，测试配置显式开启；CORS 改为 `APP_CORS_ALLOWED_ORIGINS` 精确白名单并暴露 `ETag`/`Retry-After`/`X-Request-Id`；`TRUSTED_PROXIES` 为空时忽略 `X-Forwarded-For`，仅可信代理传来的转发链接被解析，支持 IPv4/IPv6 精确地址与 CIDR；过滤器顺序显式固定。
+- 数据库：Flyway V4 增加 `users.username_lower` 唯一约束、书架小写前缀索引、`reader_books.version` 乐观锁列、登录失败清理索引、笔记列表索引与请求限流表。注册与查询使用小写键；`GET /api/books` 响应新增 `version`，`PUT /api/books/{id}` 支持可选 `If-Match`，冲突返回 `412`，不带时保持兼容。
+- 配额与搜索：每用户默认最多 1000 条书架、5000 条笔记；旧 `query` 参数限制 40 字符/8 词。书架批量进度查询改为一次批量读取，避免按电子书逐条查询。
+- 部署与工程：数据库 profile 默认启用 TLS 校验证书与主机名，本机明文开发必须显式启用 `mysql-local`/`mariadb-local`；Dockerfile 不再声明默认 `DB_PASSWORD`，使用 exec 形式入口并保留 Spring 优雅停机配置；新增 MIT `LICENSE`、`.editorconfig`、Maven Enforcer（JDK 17–25、Maven 3.9+）与手动 OWASP dependency-check 插件。
+- 测试与文档：test 套件扩展到 98 项，覆盖 V4 迁移/约束/索引/乐观锁、限流与配额、常量时间登录、CORS 配置与暴露头、可信代理解析、批量进度查询和静态部署约束；打包 JAR 已在真实 MariaDB 10.11.10 上验证空库/旧库 V4 迁移与启动，API 行为由 H2 套件覆盖。README、OpenAPI、API.md 与错误文档同步。
+
 ### 新增
 
 - 后端 CI：`.github/workflows/backend.yml`（push main / pull_request / workflow_dispatch），JDK 17 Temurin、`spotless:check`、`mvn -B -ntp verify`，失败时上传 surefire 报告；已用 actionlint 1.7.12 本地校验。

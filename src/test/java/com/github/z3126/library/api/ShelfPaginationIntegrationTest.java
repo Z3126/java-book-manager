@@ -75,7 +75,7 @@ class ShelfPaginationIntegrationTest extends ApiTestSupport {
         assertThat(onlySize.path("totalPages").asInt()).isEqualTo(3);
         assertThat(titles(onlySize.path("items"))).containsExactly("分页书4", "分页书3");
         // 单个条目字段与旧契约完全相同
-        assertExactFields(onlySize.path("items").get(0), "id", "title", "author", "category", "status", "rating", "palette", "note", "addedAt");
+        assertExactFields(onlySize.path("items").get(0), "id", "title", "author", "category", "status", "rating", "palette", "note", "addedAt", "version");
 
         JsonNode second = page(token, "/api/books?page=2&size=2");
         assertThat(titles(second.path("items"))).containsExactly("分页书2", "分页书1");
@@ -112,9 +112,16 @@ class ShelfPaginationIntegrationTest extends ApiTestSupport {
         assertFieldError(get("/api/books?page=1&sort=" + q("title DESC, (SELECT 1)"), token), "sort");
         assertFieldError(get("/api/books?page=1&status=lost", token), "status");
         assertFieldError(get("/api/books?page=1&size=5&q=" + "长".repeat(41), token), "q");
+        // 旧 query 参数同样有长度与词数上限（分页与旧数组两种模式）
+        assertFieldError(get("/api/books?query=" + q("长".repeat(41)), token), "query");
+        assertFieldError(get("/api/books?page=1&query=" + q("长".repeat(41)), token), "query");
+        assertFieldError(get("/api/books?query=" + q("a b c d e f g h i"), token), "query");
+        assertFieldError(get("/api/books?page=1&query=" + q("a b c d e f g h i"), token), "query");
         // 边界值合法：size=1 与 size=100 均可
         assertThat(get("/api/books?page=1&size=1&sort=recent", token).status()).isEqualTo(200);
         assertThat(get("/api/books?page=1&size=100&sort=rating", token).status()).isEqualTo(200);
+        assertThat(get("/api/books?query=" + q("长".repeat(40)), token).status()).isEqualTo(200);
+        assertThat(get("/api/books?page=1&query=" + q("a b c d e f g h"), token).status()).isEqualTo(200);
         // 一次请求多个字段非法时全部列出
         JsonNode multi = assertError(get("/api/books?page=0&size=999&sort=bad&status=bad", token), 400);
         assertThat(multi.path("fields").path("page").asText()).isNotBlank();
@@ -256,13 +263,15 @@ class ShelfPaginationIntegrationTest extends ApiTestSupport {
         for (int i = 0; i < rows; i++) {
             String status = i % 3 == 0 ? "read" : (i % 3 == 1 ? "reading" : "want");
             Integer rating = "read".equals(status) ? (Integer) ((i % 5) + 1) : null;
+            String title = "批量书" + String.format("%04d", i);
+            String author = "作者" + (i % 10);
             batch.add(new Object[]{
-                    "bulk-" + i, userId, "批量书" + String.format("%04d", i), "piliangshu" + String.format("%04d", i),
-                    "作者" + (i % 10), "文学", status, rating, "forest", "", base + i
+                    "bulk-" + i, userId, title, "piliangshu" + String.format("%04d", i), title.toLowerCase(),
+                    author, author.toLowerCase(), "文学", status, rating, "forest", "", base + i
             });
         }
-        jdbc.batchUpdate("INSERT INTO reader_books (id, user_id, title, title_sort, author, category, status, rating, palette, note, added_at) "
-                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", batch);
+        jdbc.batchUpdate("INSERT INTO reader_books (id, user_id, title, title_sort, title_lower, author, author_lower, "
+                + "category, status, rating, palette, note, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", batch);
 
         JsonNode first = page(user.token(), "/api/books?page=1&size=20");
         assertThat(first.path("total").asLong()).isEqualTo(rows);

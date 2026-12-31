@@ -9,7 +9,7 @@
 #   docker run --rm -p 8080:8080 \
 #     -e SPRING_PROFILES_ACTIVE=mysql -e DB_URL='jdbc:mysql://db:3306/reading_workspace?...' \
 #     -e DB_USERNAME=reading_app -e DB_PASSWORD='***' java-book-manager:local
-#   （mysql/mariadb profile 在 application-*.yml 中已默认 DEMO_DATA_ENABLED=false，数据持久化由外部数据库负责，无需挂载卷）
+#   （所有运行 profile 默认 DEMO_DATA_ENABLED=false；数据持久化由外部数据库负责，无需挂载卷）
 #
 # 说明：构建阶段只需要 pom.xml 与 src/（见 .dockerignore），不复制本机路径、数据库文件或任何凭据。
 # 镜像标签使用主版本滚动标签；正式发布建议固定到 digest。本仓库开发环境 Docker daemon 不可用，镜像未在本地实测构建。
@@ -31,7 +31,6 @@ FROM eclipse-temurin:17-jre-jammy
 ENV SERVER_PORT=8080 \
     DB_URL="jdbc:h2:file:/app/data/reading-workspace;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH" \
     DB_USERNAME=sa \
-    DB_PASSWORD="" \
     DB_DRIVER_CLASS_NAME=org.h2.Driver \
     DEMO_DATA_ENABLED=false \
     JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75.0 -Dfile.encoding=UTF-8"

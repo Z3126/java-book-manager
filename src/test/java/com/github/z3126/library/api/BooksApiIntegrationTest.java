@@ -12,7 +12,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class BooksApiIntegrationTest extends ApiTestSupport {
 
-    private static final String[] BOOK_FIELDS = {"id", "title", "author", "category", "status", "rating", "palette", "note", "addedAt"};
+    private static final String[] BOOK_FIELDS = {"id", "title", "author", "category", "status", "rating", "palette", "note", "addedAt", "version"};
 
     private List<String> titlesOf(Response response) {
         assertThat(response.status()).as(response.body()).isEqualTo(200);
@@ -44,6 +44,8 @@ class BooksApiIntegrationTest extends ApiTestSupport {
         assertThat(book.path("palette").asText()).isEqualTo("forest");
         assertThat(book.path("note").asText()).isEqualTo("课题分离");
         assertThat(book.path("addedAt").isNumber()).isTrue();
+        assertThat(book.path("version").isIntegralNumber()).isTrue();
+        assertThat(book.path("version").asLong()).isZero();
         long addedAt = book.path("addedAt").asLong();
         assertThat(addedAt).isBetween(before, after);
 
@@ -72,6 +74,7 @@ class BooksApiIntegrationTest extends ApiTestSupport {
         assertThat(afterUpdate.path("palette").asText()).isEqualTo("mustard");
         assertThat(afterUpdate.path("note").asText()).isEqualTo("读完，推荐");
         assertThat(afterUpdate.path("addedAt").asLong()).isEqualTo(addedAt);
+        assertThat(afterUpdate.path("version").asLong()).isEqualTo(1L);
         assertThat(json(get("/api/books", user.token())).get(0)).isEqualTo(afterUpdate);
 
         Response deleted = delete("/api/books/" + id, user.token());
@@ -270,5 +273,39 @@ class BooksApiIntegrationTest extends ApiTestSupport {
         assertThat(current.path("title").asText()).isEqualTo("小王子");
         assertThat(current.path("note").asText()).as("失败的更新不得产生部分写入").isEmpty();
         assertThat(current.path("addedAt").asLong()).isEqualTo(before.path("addedAt").asLong());
+    }
+
+    @Test
+    void ifMatchPreventsStaleOverwriteAndInvalidIfMatchIsRejected() {
+        Registration user = registerFresh();
+        Response created = post("/api/books", user.token(),
+                book("并发控制", "作者", "文学", "reading", null, "forest", "初版"));
+        assertThat(created.status()).as(created.body()).isEqualTo(201);
+        String id = json(created).path("id").asText();
+        assertThat(json(created).path("version").asLong()).isZero();
+
+        Response first = call("PUT", "/api/books/" + id, user.token(),
+                Map.of("note", "第一次修改"), Map.of("If-Match", "\"0\""));
+        assertThat(first.status()).as(first.body()).isEqualTo(200);
+        assertThat(json(first).path("version").asLong()).isEqualTo(1L);
+        assertThat(first.header("ETag")).isEqualTo("\"1\"");
+        assertThat(json(first).path("note").asText()).isEqualTo("第一次修改");
+
+        Response stale = call("PUT", "/api/books/" + id, user.token(),
+                Map.of("note", "基于旧版本的修改"), Map.of("If-Match", "\"0\""));
+        assertError(stale, 412);
+        JsonNode unchanged = json(get("/api/books", user.token())).get(0);
+        assertThat(unchanged.path("note").asText()).as("412 不得写入").isEqualTo("第一次修改");
+        assertThat(unchanged.path("version").asLong()).isEqualTo(1L);
+
+        Response invalid = call("PUT", "/api/books/" + id, user.token(),
+                Map.of("note", "非法版本头"), Map.of("If-Match", "not-a-version"));
+        assertError(invalid, 400);
+        assertThat(json(get("/api/books", user.token())).get(0).path("note").asText()).isEqualTo("第一次修改");
+
+        // 不带 If-Match 的旧客户端仍可更新（服务端使用读取到的版本做比较并递增）。
+        Response legacy = put("/api/books/" + id, user.token(), Map.of("note", "兼容旧客户端"));
+        assertThat(legacy.status()).as(legacy.body()).isEqualTo(200);
+        assertThat(json(legacy).path("version").asLong()).isEqualTo(2L);
     }
 }

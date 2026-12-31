@@ -156,6 +156,10 @@
           },
           "title": {
             "type": "string"
+          },
+          "version": {
+            "format": "int32",
+            "type": "integer"
           }
         },
         "type": "object"
@@ -425,7 +429,7 @@
         "type": "object"
       },
       "RateLimitError": {
-        "description": "登录失败限流响应（HTTP 429）。键为（小写用户名，客户端 IP），固定 15 分钟窗口内最多 5 次失败；第 6 次起以及锁定期内的任意尝试（包括正确密码）都返回本结构，同时响应头 Retry-After 为同一秒数。",
+        "description": "限流响应（HTTP 429）。登录失败键为（小写用户名，客户端 IP），15 分钟窗口内最多 5 次失败；锁定期内任意尝试（含正确密码）返回本结构。按客户端 IP 的注册/登录请求配额超限时也返回本结构，error 为“请求过于频繁，请稍后再试”；两者均带 Retry-After 响应头，值为当前窗口剩余秒数。",
         "properties": {
           "error": {
             "description": "中文错误消息",
@@ -509,7 +513,7 @@
   "paths": {
     "/api/auth/login": {
       "post": {
-        "description": "校验用户名（大小写不敏感）与密码，返回令牌与用户信息。失败统一 401 且不区分账号是否存在。限流：键为（小写用户名, 客户端 IP，取容器 remoteAddr，不信任 X-Forwarded-For 等可伪造头），15 分钟固定窗口内最多 5 次失败；第 6 次及锁定期内的任何尝试（包括正确密码）返回 429，含 Retry-After 响应头与 JSON retryAfter（秒，与 retryAfterSeconds 相同）/retryAfterSeconds/retryAfterUnit=seconds；成功登录清除该键并用空窗重新计数；不同 IP 或不同用户名互不影响。签发前清理全部过期令牌，且每个用户最多保留 10 个活跃令牌，超出时逐出最旧令牌。",
+        "description": "校验用户名（大小写不敏感）与密码，返回令牌与用户信息。失败统一 401 且不区分账号是否存在。限流：失败键为（小写用户名, 客户端 IP），15 分钟固定窗口内最多 5 次失败；客户端 IP 另限每 15 分钟最多 60 次请求（含成功）。客户端 IP 默认取 remoteAddr，仅当直连对端属于 TRUSTED_PROXIES 时才采信 X-Forwarded-For 中最近的非可信地址。第 6 次及锁定期内的任何尝试（包括正确密码）返回 429，含 Retry-After 响应头与 JSON retryAfter（秒，与 retryAfterSeconds 相同）/retryAfterSeconds/retryAfterUnit=seconds；成功登录清除登录失败计数键；不同 IP 或不同用户名的失败计数互不影响。签发前清理全部过期令牌，且每个用户最多保留 10 个活跃令牌，超出时逐出最旧令牌。",
         "operationId": "login",
         "parameters": [
           {
@@ -562,7 +566,7 @@
                 }
               }
             },
-            "description": "登录失败限流：同一（小写用户名, 客户端 IP）在 15 分钟固定窗口内失败满 5 次后，第 6 次及锁定期内的任何尝试（包括正确密码）返回 429；响应头 Retry-After 与 JSON 的 retryAfter/retryAfterSeconds 均为剩余秒数（1–900），retryAfterUnit 固定为 seconds。成功登录清除该键；不同 IP 或不同用户名互不影响。"
+            "description": "限流（RateLimitError）：登录失败按（小写用户名, 客户端 IP）在 15 分钟窗口内最多 5 次，锁定期内任何尝试（含正确密码）返回 429；客户端 IP 另受注册（默认每小时 10 次）与登录（默认每 15 分钟 60 次，成功和失败均计数）配额限制，超限返回 error=“请求过于频繁，请稍后再试”。Retry-After 与 JSON 的 retryAfter/retryAfterSeconds 均为当前窗口剩余秒数，retryAfterUnit 固定为 seconds。"
           }
         },
         "security": [],
@@ -714,7 +718,7 @@
     },
     "/api/auth/register": {
       "post": {
-        "description": "创建账号并直接签发令牌（HTTP 201）。用户名大小写不敏感唯一；密码使用 BCrypt 哈希保存，绝不写入日志。新账号角色固定为 reader（不可通过请求指定角色）；可同时注册后开始使用空的个人书架。",
+        "description": "创建账号并直接签发令牌（HTTP 201）。用户名大小写不敏感唯一；密码使用 BCrypt 哈希保存，绝不写入日志。新账号角色固定为 reader（不可通过请求指定角色）。每客户端 IP 默认每小时最多 10 次注册请求，超限 429；用户名冲突（含大小写变体与并发注册）统一返回同一条 409，不确认该用户名是否已存在。",
         "operationId": "register",
         "parameters": [
           {
@@ -758,6 +762,26 @@
               }
             },
             "description": "请求体不是合法 JSON、字段类型错误，或字段校验失败（fields 给出字段级中文说明）。"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "冲突：注册用户名大小写不敏感重复（统一提示，不确认占用）；馆藏 ISBN 重复；或当前用户的个人书架/阅读笔记配额已满。"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RateLimitError"
+                }
+              }
+            },
+            "description": "限流（RateLimitError）：登录失败按（小写用户名, 客户端 IP）在 15 分钟窗口内最多 5 次，锁定期内任何尝试（含正确密码）返回 429；客户端 IP 另受注册（默认每小时 10 次）与登录（默认每 15 分钟 60 次，成功和失败均计数）配额限制，超限返回 error=“请求过于频繁，请稍后再试”。Retry-After 与 JSON 的 retryAfter/retryAfterSeconds 均为当前窗口剩余秒数，retryAfterUnit 固定为 seconds。"
           }
         },
         "security": [],
@@ -769,7 +793,7 @@
     },
     "/api/books": {
       "get": {
-        "description": "两种响应形态（同一路径，字段/路径与旧前端完全兼容）：① 不带 page 且不带 size：返回旧契约的 JSON 数组 BookView[]（全部条目，无分页）；② 带 page 或 size 任一参数：返回分页信封 {\"items\":BookView[],\"page\":int,\"size\":int,\"total\":long,\"totalPages\":int}。分页模式下 total 由 SQL COUNT(*) 得出，数据由 LIMIT/OFFSET 取得；q 为前缀搜索（标题/作者/拼音排序键开头，大小写不敏感），status 为状态筛选，sort 为白名单排序，全部在 SQL 中过滤/排序/计数，不再整表读入内存用 Collator 排序。条目字段（id/title/author/category/status/rating/palette/note/addedAt）在数组与信封 items 中完全一致。非法参数返回 400 JSON（fields.page / fields.size / fields.q / fields.sort / fields.status）。",
+        "description": "两种响应形态（同一路径，字段/路径与旧前端完全兼容）：① 不带 page 且不带 size：返回旧契约的 JSON 数组 BookView[]（全部条目，无分页）；② 带 page 或 size 任一参数：返回分页信封 {\"items\":BookView[],\"page\":int,\"size\":int,\"total\":long,\"totalPages\":int}。分页模式下 total 由 SQL COUNT(*) 得出，数据由 LIMIT/OFFSET 取得；q 为前缀搜索（标题/作者/拼音排序键开头，大小写不敏感），status 为状态筛选，sort 为白名单排序，全部在 SQL 中过滤/排序/计数，不再整表读入内存用 Collator 排序。条目字段（id/title/author/category/status/rating/palette/note/addedAt）在数组与信封 items 中完全一致。旧 query 最多 40 字符、8 个词。非法参数返回 400 JSON（fields.page / fields.size / fields.q / fields.query / fields.sort / fields.status）。BookView 末尾新增整数 version 字段，旧客户端可忽略。",
         "operationId": "list_1",
         "parameters": [
           {
@@ -793,7 +817,7 @@
             }
           },
           {
-            "description": "旧版搜索参数（保持兼容）：按空白分词、多词 AND，每个词需在标题/作者/分类/笔记之一中以包含方式出现。分页模式下仅当未传 q（或 q 为空白）时生效；q 与 query 同时出现时以 q 为准。",
+            "description": "旧版搜索参数（保持兼容）：按空白分词、多词 AND，每个词需在标题/作者/分类/笔记之一中以包含方式出现。去除首尾空白后最多 40 字符、8 个词，超出返回 400（fields.query）。分页模式下仅当未传 q（或 q 为空白）时生效；q 与 query 同时出现时以 q 为准。",
             "in": "query",
             "name": "query",
             "required": false,
@@ -802,7 +826,7 @@
             }
           },
           {
-            "description": "前缀搜索关键词（大小写不敏感）：标题、作者或拼音排序键以 q 开头即命中（如 q=三 命中“三体”，q=santi 命中“三体”，q=liu 命中作者 Liu）；% 与 _ 按字面量处理。去除首尾空白后最长 40 字符，超出返回 400（fields.q）。仅分页模式下生效；与 status 之间是 AND。",
+            "description": "前缀搜索关键词（大小写不敏感）：标题、作者或拼音排序键以 q 开头即命中（如 q=三 命中“三体”，q=santi 命中“三体”，q=liu 命中作者 Liu）；% 与 _ 按字面量处理。去除首尾空白后最长 40 字符，超出返回 400（fields.q）。仅分页模式下生效；与 status 之间是 AND。40 字符是固定安全/性能上限，不随 q 的可调配置变化。",
             "in": "query",
             "name": "q",
             "required": false,
@@ -869,7 +893,7 @@
                 }
               }
             },
-            "description": "参数校验失败：fields.page（非整数、<1、溢出）、fields.size（非整数、<1、>100、溢出）、fields.q（超过 40 字符）、fields.sort（不在 recent|title|rating 白名单）、fields.status（不在 want|reading|read 白名单）。"
+            "description": "参数校验失败：fields.page（非整数、<1、溢出）、fields.size（非整数、<1、>100、溢出）、fields.q（超过 40 字符）、fields.query（超过 40 字符或 8 个词）、fields.sort（不在 recent|title|rating 白名单）、fields.status（不在 want|reading|read 白名单）。"
           },
           "401": {
             "content": {
@@ -893,7 +917,7 @@
         ]
       },
       "post": {
-        "description": "需登录（reader/admin 都可写自己的书架）。返回 201 与新条目；评分仅对 status=read 有意义，其他状态强制为 null。",
+        "description": "需登录（reader/admin 都可写自己的书架）。返回 201 与新条目（含 version）；评分仅对 status=read 有意义，其他状态强制为 null。每用户默认最多 1000 本，超限返回 409。",
         "operationId": "create_1",
         "parameters": [
           {
@@ -947,6 +971,16 @@
               }
             },
             "description": "未登录、令牌缺失、非法、已过期、已撤销（含 logout-all 之后），或用户名密码错误时的登录响应。"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "冲突：注册用户名大小写不敏感重复（统一提示，不确认占用）；馆藏 ISBN 重复；或当前用户的个人书架/阅读笔记配额已满。"
           }
         },
         "security": [
@@ -1020,13 +1054,21 @@
         ]
       },
       "put": {
-        "description": "仅部分更新请求体中出现的字段；addedAt 永不改变；改为非 read 状态时评分自动清空；标题/作者/状态/评分/配色变化后同步刷新排序键。只能操作自己的条目，他人或不存在统一 404。",
+        "description": "仅部分更新请求体中出现的字段；addedAt 永不改变；版本在成功变更后递增，空更新不递增；改为非 read 状态时评分自动清空；标题/作者/状态/评分/配色变化后同步刷新排序键。只能操作自己的条目，他人或不存在统一 404。响应带 ETag: \"N\"；可选 If-Match 头须为带引号的当前 version，不一致返回 412，不带则保持兼容的最后写入生效。",
         "operationId": "update_1",
         "parameters": [
           {
             "in": "path",
             "name": "id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -1092,6 +1134,16 @@
               }
             },
             "description": "资源不存在，或不属于当前用户（个人书架/进度/笔记统一 404，不泄露他人数据是否存在）。"
+          },
+          "412": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "If-Match 与当前 version 不一致（其他请求已修改该图书）。"
           }
         },
         "security": [
@@ -1211,6 +1263,16 @@
               }
             },
             "description": "已登录但角色不是 admin（普通 reader 调用馆藏写操作）。"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "冲突：注册用户名大小写不敏感重复（统一提示，不确认占用）；馆藏 ISBN 重复；或当前用户的个人书架/阅读笔记配额已满。"
           }
         },
         "security": [
@@ -1434,6 +1496,16 @@
               }
             },
             "description": "资源不存在，或不属于当前用户（个人书架/进度/笔记统一 404，不泄露他人数据是否存在）。"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "冲突：注册用户名大小写不敏感重复（统一提示，不确认占用）；馆藏 ISBN 重复；或当前用户的个人书架/阅读笔记配额已满。"
           }
         },
         "security": [
@@ -1593,7 +1665,7 @@
         ]
       },
       "post": {
-        "description": "新增摘录笔记，返回 201。",
+        "description": "新增摘录笔记，返回 201；每用户默认最多 5000 条，超限返回 409。",
         "operationId": "createNote",
         "parameters": [
           {
@@ -1647,6 +1719,16 @@
               }
             },
             "description": "未登录、令牌缺失、非法、已过期、已撤销（含 logout-all 之后），或用户名密码错误时的登录响应。"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "冲突：注册用户名大小写不敏感重复（统一提示，不确认占用）；馆藏 ISBN 重复；或当前用户的个人书架/阅读笔记配额已满。"
           }
         },
         "security": [

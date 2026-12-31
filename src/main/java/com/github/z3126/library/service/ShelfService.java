@@ -5,6 +5,7 @@ import com.github.z3126.library.dto.BookDtos.BookCreateRequest;
 import com.github.z3126.library.dto.BookDtos.BookPage;
 import com.github.z3126.library.dto.BookDtos.BookUpdateRequest;
 import com.github.z3126.library.dto.BookDtos.BookView;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -38,12 +39,28 @@ public class ShelfService {
     public static final int MAX_PAGE_SIZE = 100;
     /** 搜索关键词最大长度（前缀匹配，过长直接 400 而不是静默截断）。 */
     private static final int MAX_SEARCH_LENGTH = 40;
-    private static final String COLUMNS = "id, title, author, category, status, rating, palette, note, added_at";
+    private static final String COLUMNS = "id, title, author, category, status, rating, palette, note, added_at, version";
 
     private final JdbcTemplate jdbcTemplate;
+    private final int maxBooksPerUser;
+    private final int maxQueryLength;
+    private final int maxQueryTokens;
 
-    public ShelfService(JdbcTemplate jdbcTemplate) {
+    public ShelfService(JdbcTemplate jdbcTemplate,
+                        @Value("${app.quota.max-books:1000}") int maxBooksPerUser,
+                        @Value("${app.search.query-max-length:40}") int maxQueryLength,
+                        @Value("${app.search.query-max-tokens:8}") int maxQueryTokens) {
+        if (maxBooksPerUser <= 0 || maxQueryLength <= 0 || maxQueryTokens <= 0) {
+            throw new IllegalArgumentException("配额与搜索上限必须为正数");
+        }
         this.jdbcTemplate = jdbcTemplate;
+        this.maxBooksPerUser = maxBooksPerUser;
+        this.maxQueryLength = maxQueryLength;
+        this.maxQueryTokens = maxQueryTokens;
+    }
+
+    public int maxBooksPerUser() {
+        return maxBooksPerUser;
     }
 
     /**
@@ -88,6 +105,7 @@ public class ShelfService {
         if (keyword.length() > MAX_SEARCH_LENGTH) {
             errors.put("q", "搜索关键词不能超过 " + MAX_SEARCH_LENGTH + " 个字符");
         }
+        validateQuery(query, errors);
         if (!errors.isEmpty()) {
             throw ApiException.validation(errors);
         }
@@ -121,10 +139,23 @@ public class ShelfService {
         if (!SORT_SET.contains(normalizedSort)) {
             errors.put("sort", "排序方式只能为 recent、title 或 rating");
         }
+        validateQuery(query, errors);
         if (!errors.isEmpty()) {
             throw ApiException.validation(errors);
         }
         return new Filter(normalizedSort, normalizedStatus, query, null);
+    }
+
+    private void validateQuery(String query, Map<String, String> errors) {
+        if (query == null) {
+            return;
+        }
+        String trimmed = query.trim();
+        if (trimmed.length() > maxQueryLength) {
+            errors.put("query", "查询内容不能超过 " + maxQueryLength + " 个字符");
+        } else if (!trimmed.isEmpty() && trimmed.split("\\s+").length > maxQueryTokens) {
+            errors.put("query", "查询词不能超过 " + maxQueryTokens + " 个");
+        }
     }
 
     /** 排序白名单到 SQL 片段的唯一映射，绝不拼接用户输入。 */
@@ -151,9 +182,9 @@ public class ShelfService {
         void applyPaged(StringBuilder sql, List<Object> params) {
             appendStatus(sql, params);
             if (!q.isEmpty()) {
-                // 前缀匹配：LOWER(列) LIKE 'q%' 对大小写不敏感（H2/MySQL 均走范围扫描），拼音键 title_sort 已是小写。
+                // 前缀匹配：直接比较应用写入的小写列，避免对列套函数；配合 (user_id, 列) B-tree 走范围扫描。
                 String pattern = likePrefixPattern(q);
-                sql.append(" AND (LOWER(title) LIKE ? ESCAPE '!' OR LOWER(author) LIKE ? ESCAPE '!'"
+                sql.append(" AND (title_lower LIKE ? ESCAPE '!' OR author_lower LIKE ? ESCAPE '!'"
                         + " OR title_sort LIKE ? ESCAPE '!')");
                 params.add(pattern);
                 params.add(pattern);
@@ -177,7 +208,7 @@ public class ShelfService {
             // 旧参数 query：按空白分词，多个词之间是 AND；每个词需在书名/作者/分类/笔记之一中以包含方式命中。
             for (String token : query.trim().split("\\s+")) {
                 String pattern = "%" + escapeLike(token.toLowerCase(Locale.ROOT)) + "%";
-                sql.append(" AND (LOWER(title) LIKE ? ESCAPE '!' OR LOWER(author) LIKE ? ESCAPE '!'"
+                sql.append(" AND (title_lower LIKE ? ESCAPE '!' OR author_lower LIKE ? ESCAPE '!'"
                         + " OR LOWER(category) LIKE ? ESCAPE '!' OR LOWER(note) LIKE ? ESCAPE '!')");
                 params.add(pattern);
                 params.add(pattern);
@@ -215,23 +246,34 @@ public class ShelfService {
             throw ApiException.validation(errors);
         }
 
+        Integer owned = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM reader_books WHERE user_id = ?", Integer.class, userId);
+        if (owned != null && owned >= maxBooksPerUser) {
+            throw ApiException.conflict("个人书架已达上限（" + maxBooksPerUser + " 本），请先删除部分条目");
+        }
+
         // 评分只对已读书籍有意义：非 read 状态一律存 null。
         Integer effectiveRating = "read".equals(status) ? rating : null;
         String id = UUID.randomUUID().toString();
         long now = System.currentTimeMillis();
         jdbcTemplate.update(
-                "INSERT INTO reader_books (id, user_id, title, title_sort, author, category, status, rating, palette, note, added_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                id, userId, title, TitleSort.key(title), author, category, status, effectiveRating, palette, note, now);
-        return new BookView(id, title, author, category, status, effectiveRating, palette, note, now);
+                "INSERT INTO reader_books (id, user_id, title, title_sort, title_lower, author, author_lower, "
+                        + "category, status, rating, palette, note, added_at, version) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+                id, userId, title, TitleSort.key(title), title.toLowerCase(Locale.ROOT),
+                author, author.toLowerCase(Locale.ROOT), category, status, effectiveRating, palette, note, now);
+        return new BookView(id, title, author, category, status, effectiveRating, palette, note, now, 0);
     }
 
     /**
      * 部分更新：只修改请求体里出现的字段；addedAt 永不改变。
      * 书籍改为非 read 状态时评分自动清空；rating 显式传 null 也会清空评分。
      */
-    public BookView update(long userId, String id, BookUpdateRequest request) {
+    public BookView update(long userId, String id, BookUpdateRequest request, Long expectedVersion) {
         BookView existing = findOwned(userId, id);
+        if (expectedVersion != null && expectedVersion != existing.version()) {
+            throw ApiException.preconditionFailed("图书已被其他请求修改，请刷新后重试");
+        }
         Map<String, String> errors = new LinkedHashMap<>();
 
         String title = existing.title();
@@ -311,14 +353,29 @@ public class ShelfService {
         }
 
         Integer effectiveRating = "read".equals(status) ? rating : null;
-        int changed = jdbcTemplate.update(
-                "UPDATE reader_books SET title = ?, title_sort = ?, author = ?, category = ?, status = ?, rating = ?, palette = ?, note = ? "
-                        + "WHERE id = ? AND user_id = ?",
-                title, TitleSort.key(title), author, category, status, effectiveRating, palette, note, id, userId);
-        if (changed == 0) {
-            throw ApiException.notFound("图书不存在");
+        boolean unchanged = title.equals(existing.title()) && author.equals(existing.author())
+                && category.equals(existing.category()) && status.equals(existing.status())
+                && java.util.Objects.equals(effectiveRating, existing.rating())
+                && palette.equals(existing.palette()) && note.equals(existing.note());
+        if (unchanged) {
+            // 空补丁或无实际变化的 PATCH 不应消耗版本号。
+            return existing;
         }
-        return new BookView(id, title, author, category, status, effectiveRating, palette, note, existing.addedAt());
+        int changed = jdbcTemplate.update(
+                "UPDATE reader_books SET title = ?, title_sort = ?, title_lower = ?, author = ?, author_lower = ?, "
+                        + "category = ?, status = ?, rating = ?, palette = ?, note = ?, version = version + 1 "
+                        + "WHERE id = ? AND user_id = ? AND version = ?",
+                title, TitleSort.key(title), title.toLowerCase(Locale.ROOT),
+                author, author.toLowerCase(Locale.ROOT), category, status, effectiveRating, palette, note,
+                id, userId, existing.version());
+        if (changed == 0) {
+            if (!existsOwned(userId, id)) {
+                throw ApiException.notFound("图书不存在");
+            }
+            throw ApiException.preconditionFailed("图书已被其他请求修改，请刷新后重试");
+        }
+        return new BookView(id, title, author, category, status, effectiveRating, palette, note,
+                existing.addedAt(), existing.version() + 1);
     }
 
     public void delete(long userId, String id) {
@@ -330,13 +387,19 @@ public class ShelfService {
 
     private BookView findOwned(long userId, String id) {
         List<BookView> found = jdbcTemplate.query(
-                "SELECT id, title, author, category, status, rating, palette, note, added_at FROM reader_books "
+                "SELECT " + COLUMNS + " FROM reader_books "
                         + "WHERE id = ? AND user_id = ?",
                 (rs, rowNum) -> mapBook(rs), id, userId);
         if (found.isEmpty()) {
             throw ApiException.notFound("图书不存在");
         }
         return found.get(0);
+    }
+
+    private boolean existsOwned(long userId, String id) {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM reader_books WHERE id = ? AND user_id = ?", Integer.class, id, userId);
+        return count != null && count > 0;
     }
 
     private static BookView mapBook(ResultSet rs) throws SQLException {
@@ -351,7 +414,8 @@ public class ShelfService {
                 rating,
                 rs.getString("palette"),
                 rs.getString("note"),
-                rs.getLong("added_at"));
+                rs.getLong("added_at"),
+                rs.getInt("version"));
     }
 
     private static String requiredText(Map<String, String> errors, String field, String label, String value, int maxLength) {

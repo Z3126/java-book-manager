@@ -61,24 +61,24 @@ class SchemaIntegrationTest extends ApiTestSupport {
     }
 
     @Test
-    void emptyDatabaseMigratesV1ToV3WithAllTablesIndexesAndConstraints() {
+    void emptyDatabaseMigratesV1ToV4WithAllTablesIndexesAndConstraints() {
         DriverManagerDataSource ds = freshH2("flyway_empty");
         JdbcTemplate jdbc = new JdbcTemplate(ds);
         Flyway flyway = flyway(ds);
 
         var result = flyway.migrate();
 
-        assertThat(result.migrationsExecuted).as("空库应依次执行 V1、V2、V3").isEqualTo(3);
-        assertThat(flyway.info().current().getVersion().getVersion()).as("迁移后 schema 版本").isEqualTo("3");
+        assertThat(result.migrationsExecuted).as("空库应依次执行 V1、V2、V3、V4").isEqualTo(4);
+        assertThat(flyway.info().current().getVersion().getVersion()).as("迁移后 schema 版本").isEqualTo("4");
         for (String table : List.of("users", "auth_tokens", "reader_books", "books", "reading_progress", "reader_notes",
-                "login_attempts", "flyway_schema_history")) {
+                "login_attempts", "auth_rate_limits", "flyway_schema_history")) {
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM " + table, Integer.class))
                     .as("表 " + table + " 应存在").isNotNull();
         }
 
         // V2：users.role 默认 reader 且受 CHECK 约束
-        jdbc.update("INSERT INTO users (username, password_hash, display_name, created_at) VALUES (?, ?, ?, ?)",
-                "legacy_user", "hash", "老用户", 1_700_000_000_000L);
+        jdbc.update("INSERT INTO users (username, username_lower, password_hash, display_name, created_at) VALUES (?, ?, ?, ?, ?)",
+                "legacy_user", "legacy_user", "hash", "老用户", 1_700_000_000_000L);
         assertThat(jdbc.queryForObject("SELECT role FROM users WHERE username = 'legacy_user'", String.class)).isEqualTo("reader");
         assertThatThrownBy(() -> jdbc.update("UPDATE users SET role = 'superuser' WHERE username = 'legacy_user'"))
                 .as("CHECK 约束必须拒绝 reader/admin 之外的角色").isInstanceOf(DataIntegrityViolationException.class);
@@ -99,15 +99,15 @@ class SchemaIntegrationTest extends ApiTestSupport {
         // 再次 migrate：无待执行迁移，不报错、不重跑
         var second = flyway.migrate();
         assertThat(second.migrationsExecuted).isZero();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("3");
-        assertThat(flyway.info().current().getVersion()).isEqualTo(MigrationVersion.fromVersion("3"));
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("4");
+        assertThat(flyway.info().current().getVersion()).isEqualTo(MigrationVersion.fromVersion("4"));
         List<String> applied = java.util.Arrays.stream(flyway.info().applied())
                 .map(MigrationInfo::getVersion).map(MigrationVersion::getVersion).toList();
-        assertThat(applied).containsExactly("1", "2", "3");
+        assertThat(applied).containsExactly("1", "2", "3", "4");
     }
 
     @Test
-    void legacyDatabaseWithoutHistoryIsBaselinedThenUpgradedToV3PreservingData() {
+    void legacyDatabaseWithoutHistoryIsBaselinedThenUpgradedToV4PreservingData() {
         DriverManagerDataSource ds = freshH2("flyway_legacy");
         JdbcTemplate jdbc = new JdbcTemplate(ds);
 
@@ -141,15 +141,15 @@ class SchemaIntegrationTest extends ApiTestSupport {
         Flyway flyway = flyway(ds);
         var result = flyway.migrate();
 
-        // 旧库有业务表无历史：baseline V1（不计入 migrationsExecuted），随后只执行 V2、V3
-        assertThat(result.migrationsExecuted).as("旧库只应执行 V2、V3；V1 以基线方式标记").isEqualTo(2);
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("3");
+        // 旧库有业务表无历史：baseline V1（不计入 migrationsExecuted），随后只执行 V2、V3、V4
+        assertThat(result.migrationsExecuted).as("旧库只应执行 V2、V3、V4；V1 以基线方式标记").isEqualTo(3);
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("4");
         var applied = java.util.Arrays.stream(flyway.info().applied()).toList();
         assertThat(applied.get(0).getType().name()).isEqualTo("BASELINE");
         assertThat(applied.get(0).getVersion().getVersion()).isEqualTo("1");
         assertThat(applied.get(0).getDescription()).isEqualTo("baseline");
-        assertThat(applied).extracting(info -> info.getVersion().getVersion()).containsExactly("1", "2", "3");
-        assertThat(applied.subList(1, 3)).allSatisfy(info -> assertThat(info.getState().name()).isEqualTo("SUCCESS"));
+        assertThat(applied).extracting(info -> info.getVersion().getVersion()).containsExactly("1", "2", "3", "4");
+        assertThat(applied.subList(1, 4)).allSatisfy(info -> assertThat(info.getState().name()).isEqualTo("SUCCESS"));
 
         // 老数据完整保留；老用户 role 取迁移列默认值 reader
         assertThat(jdbc.queryForObject("SELECT role FROM users WHERE id = ?", String.class, userId)).isEqualTo("reader");
@@ -164,6 +164,8 @@ class SchemaIntegrationTest extends ApiTestSupport {
 
         // V3 新增 title_sort 对老数据为 NULL：启动回填器补齐拼音排序键，且幂等
         assertThat(jdbc.queryForObject("SELECT title_sort FROM reader_books WHERE id = 'legacy-book-1'", String.class)).isNull();
+        assertThat(jdbc.queryForObject("SELECT username_lower FROM users WHERE id = ?", String.class, userId)).isEqualTo("old_reader");
+        assertThat(jdbc.queryForObject("SELECT version FROM reader_books WHERE id = 'legacy-book-1'", Integer.class)).isZero();
         TitleSortBackfill backfill = new TitleSortBackfill(jdbc);
         backfill.run(null);
         String expectedKey = TitleSort.key("三体");
@@ -185,7 +187,7 @@ class SchemaIntegrationTest extends ApiTestSupport {
         List<String> versions = sharedJdbc.queryForList(
                 "SELECT \"version\" FROM \"flyway_schema_history\" WHERE \"success\" = TRUE AND \"version\" IS NOT NULL ORDER BY \"installed_rank\"",
                 String.class);
-        assertThat(versions).containsExactly("1", "2", "3");
+        assertThat(versions).containsExactly("1", "2", "3", "4");
         assertThat(sharedJdbc.queryForObject(
                 "SELECT COUNT(*) FROM \"flyway_schema_history\" WHERE \"success\" = FALSE", Integer.class)).isZero();
         assertThat(sharedJdbc.queryForObject("SELECT COUNT(*) FROM information_schema.indexes "

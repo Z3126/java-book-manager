@@ -112,8 +112,9 @@ public class OpenApiConfig {
         if (!components.getSchemas().containsKey("RateLimitError")) {
             components.addSchemas("RateLimitError", new Schema<>()
                     .type("object")
-                    .description("登录失败限流响应（HTTP 429）。键为（小写用户名，客户端 IP），固定 15 分钟窗口内最多 5 次失败；"
-                            + "第 6 次起以及锁定期内的任意尝试（包括正确密码）都返回本结构，同时响应头 Retry-After 为同一秒数。")
+                    .description("限流响应（HTTP 429）。登录失败键为（小写用户名，客户端 IP），15 分钟窗口内最多 5 次失败；"
+                            + "锁定期内任意尝试（含正确密码）返回本结构。按客户端 IP 的注册/登录请求配额超限时也返回本结构，"
+                            + "error 为“请求过于频繁，请稍后再试”；两者均带 Retry-After 响应头，值为当前窗口剩余秒数。")
                     .addProperty("error", new StringSchema().description("中文错误消息"))
                     .addProperty("retryAfter", new IntegerSchema().format("int64").description("需等待的秒数（与 retryAfterSeconds 相等）"))
                     .addProperty("retryAfterSeconds", new IntegerSchema().format("int64").description("需等待的秒数（单位：秒）"))
@@ -193,15 +194,25 @@ public class OpenApiConfig {
         if (path.startsWith("/api/catalog/books") && method != PathItem.HttpMethod.GET) {
             addError(responses, "403", "已登录但角色不是 admin（普通 reader 调用馆藏写操作）。", ERROR_REF);
         }
-        if ("POST /api/auth/login".equals(key)) {
-            addError(responses, "429", "登录失败限流：同一（小写用户名, 客户端 IP）在 15 分钟固定窗口内失败满 5 次后，第 6 次及锁定期内的任何尝试"
-                    + "（包括正确密码）返回 429；响应头 Retry-After 与 JSON 的 retryAfter/retryAfterSeconds 均为剩余秒数（1–900），"
-                    + "retryAfterUnit 固定为 seconds。成功登录清除该键；不同 IP 或不同用户名互不影响。", RATE_LIMIT_REF);
+        if (Set.of("POST /api/auth/login", "POST /api/auth/register").contains(key)) {
+            addError(responses, "429", "限流（RateLimitError）：登录失败按（小写用户名, 客户端 IP）在 15 分钟窗口内最多 5 次，"
+                    + "锁定期内任何尝试（含正确密码）返回 429；客户端 IP 另受注册（默认每小时 10 次）与登录（默认每 15 分钟 60 次，"
+                    + "成功和失败均计数）配额限制，超限返回 error=“请求过于频繁，请稍后再试”。Retry-After 与 JSON 的 retryAfter/"
+                    + "retryAfterSeconds 均为当前窗口剩余秒数，retryAfterUnit 固定为 seconds。", RATE_LIMIT_REF);
+        }
+        if (Set.of("POST /api/auth/register", "POST /api/catalog/books", "PUT /api/catalog/books/{id}",
+                "POST /api/books", "POST /api/reader/notes").contains(key)) {
+            addError(responses, "409", "冲突：注册用户名大小写不敏感重复（统一提示，不确认占用）；馆藏 ISBN 重复；"
+                    + "或当前用户的个人书架/阅读笔记配额已满。", ERROR_REF);
+        }
+        if ("PUT /api/books/{id}".equals(key)) {
+            addError(responses, "412", "If-Match 与当前 version 不一致（其他请求已修改该图书）。", ERROR_REF);
         }
         if ("GET /api/books".equals(key)) {
             documentBooks200(operation, responses);
             addError(responses, "400", "参数校验失败：fields.page（非整数、<1、溢出）、fields.size（非整数、<1、>100、溢出）、"
-                    + "fields.q（超过 40 字符）、fields.sort（不在 recent|title|rating 白名单）、fields.status（不在 want|reading|read 白名单）。", ERROR_REF);
+                    + "fields.q（超过 40 字符）、fields.query（超过 40 字符或 8 个词）、"
+                    + "fields.sort（不在 recent|title|rating 白名单）、fields.status（不在 want|reading|read 白名单）。", ERROR_REF);
         }
         if (Set.of("POST /api/books", "PUT /api/books/{id}", "POST /api/auth/register", "POST /api/auth/login",
                 "PUT /api/reader/progress/{ebookId}", "POST /api/reader/notes", "PUT /api/reader/notes/{id}").contains(key)) {
@@ -244,9 +255,10 @@ public class OpenApiConfig {
         docs.put("size", "每页条数。只传 page 时缺省 20；合法范围 1–100；0、负数、>100、小数、非数字或溢出返回 400（fields.size）。");
         docs.put("q", "前缀搜索关键词（大小写不敏感）：标题、作者或拼音排序键以 q 开头即命中（如 q=三 命中“三体”，q=santi 命中“三体”，"
                 + "q=liu 命中作者 Liu）；% 与 _ 按字面量处理。去除首尾空白后最长 40 字符，超出返回 400（fields.q）。"
-                + "仅分页模式下生效；与 status 之间是 AND。");
+                + "仅分页模式下生效；与 status 之间是 AND。40 字符是固定安全/性能上限，不随 q 的可调配置变化。");
         docs.put("query", "旧版搜索参数（保持兼容）：按空白分词、多词 AND，每个词需在标题/作者/分类/笔记之一中以包含方式出现。"
-                + "分页模式下仅当未传 q（或 q 为空白）时生效；q 与 query 同时出现时以 q 为准。");
+                + "去除首尾空白后最多 40 字符、8 个词，超出返回 400（fields.query）。分页模式下仅当未传 q（或 q 为空白）时生效；"
+                + "q 与 query 同时出现时以 q 为准。");
         docs.put("status", "状态筛选：want（想读）| reading（在读）| read（已读）；空串或缺省表示不筛选；其他值返回 400（fields.status）。");
         docs.put("sort", "排序白名单（绝不拼接用户输入）：recent（默认）按 added_at 倒序、id 倒序；title 按拼音排序键 title_sort 升序、"
                 + "再按 added_at 倒序、id 倒序（中文书名以拼音字母序统一口径，同音不同字再按加入时间）；rating 按评分降序、未评分（null）统一排最后、"
@@ -317,11 +329,13 @@ public class OpenApiConfig {
         map.put("GET /api/health", "公开存活检查，不访问敏感数据，不展示组件细节。生产环境探活请使用本接口；"
                 + "更详细的健康信息见 /actuator/health（公开，仅聚合状态）。");
         map.put("POST /api/auth/register", "创建账号并直接签发令牌（HTTP 201）。用户名大小写不敏感唯一；密码使用 BCrypt 哈希保存，绝不写入日志。"
-                + "新账号角色固定为 reader（不可通过请求指定角色）；可同时注册后开始使用空的个人书架。");
+                + "新账号角色固定为 reader（不可通过请求指定角色）。每客户端 IP 默认每小时最多 10 次注册请求，超限 429；"
+                + "用户名冲突（含大小写变体与并发注册）统一返回同一条 409，不确认该用户名是否已存在。");
         map.put("POST /api/auth/login", "校验用户名（大小写不敏感）与密码，返回令牌与用户信息。失败统一 401 且不区分账号是否存在。"
-                + "限流：键为（小写用户名, 客户端 IP，取容器 remoteAddr，不信任 X-Forwarded-For 等可伪造头），15 分钟固定窗口内最多 5 次失败；"
+                + "限流：失败键为（小写用户名, 客户端 IP），15 分钟固定窗口内最多 5 次失败；客户端 IP 另限每 15 分钟最多 60 次请求（含成功）。"
+                + "客户端 IP 默认取 remoteAddr，仅当直连对端属于 TRUSTED_PROXIES 时才采信 X-Forwarded-For 中最近的非可信地址。"
                 + "第 6 次及锁定期内的任何尝试（包括正确密码）返回 429，含 Retry-After 响应头与 JSON retryAfter（秒，与 retryAfterSeconds 相同）/"
-                + "retryAfterSeconds/retryAfterUnit=seconds；成功登录清除该键并用空窗重新计数；不同 IP 或不同用户名互不影响。"
+                + "retryAfterSeconds/retryAfterUnit=seconds；成功登录清除登录失败计数键；不同 IP 或不同用户名的失败计数互不影响。"
                 + "签发前清理全部过期令牌，且每个用户最多保留 10 个活跃令牌，超出时逐出最旧令牌。");
         map.put("GET /api/auth/me", "返回 id、username、displayName、role。role 为 reader（默认）或 admin（仅 demo 初始账户/运维直接授权）。");
         map.put("POST /api/auth/logout", "成功返回 204 空响应体；只撤销本次请求携带的令牌，该用户其他令牌继续有效。");
@@ -332,10 +346,13 @@ public class OpenApiConfig {
                 + "\"totalPages\":int}。分页模式下 total 由 SQL COUNT(*) 得出，数据由 LIMIT/OFFSET 取得；q 为前缀搜索（标题/作者/拼音排序键开头，"
                 + "大小写不敏感），status 为状态筛选，sort 为白名单排序，全部在 SQL 中过滤/排序/计数，不再整表读入内存用 Collator 排序。"
                 + "条目字段（id/title/author/category/status/rating/palette/note/addedAt）在数组与信封 items 中完全一致。"
-                + "非法参数返回 400 JSON（fields.page / fields.size / fields.q / fields.sort / fields.status）。");
-        map.put("POST /api/books", "需登录（reader/admin 都可写自己的书架）。返回 201 与新条目；评分仅对 status=read 有意义，其他状态强制为 null。");
-        map.put("PUT /api/books/{id}", "仅部分更新请求体中出现的字段；addedAt 永不改变；改为非 read 状态时评分自动清空；"
-                + "标题/作者/状态/评分/配色变化后同步刷新排序键。只能操作自己的条目，他人或不存在统一 404。");
+                + "旧 query 最多 40 字符、8 个词。非法参数返回 400 JSON（fields.page / fields.size / fields.q / fields.query / fields.sort / fields.status）。"
+                + "BookView 末尾新增整数 version 字段，旧客户端可忽略。");
+        map.put("POST /api/books", "需登录（reader/admin 都可写自己的书架）。返回 201 与新条目（含 version）；评分仅对 status=read 有意义，其他状态强制为 null。"
+                + "每用户默认最多 1000 本，超限返回 409。");
+        map.put("PUT /api/books/{id}", "仅部分更新请求体中出现的字段；addedAt 永不改变；版本在成功变更后递增，空更新不递增；改为非 read 状态时评分自动清空；"
+                + "标题/作者/状态/评分/配色变化后同步刷新排序键。只能操作自己的条目，他人或不存在统一 404。"
+                + "响应带 ETag: \"N\"；可选 If-Match 头须为带引号的当前 version，不一致返回 412，不带则保持兼容的最后写入生效。");
         map.put("DELETE /api/books/{id}", "仅能删除自己的条目；成功返回 204 空响应体；他人或不存在返回 404。");
         map.put("GET /api/catalog/books", "需登录（reader 与 admin 都可读）；按 id 升序返回全部馆藏图书。");
         map.put("GET /api/catalog/books/{id}", "需登录；不存在返回 404。");
@@ -346,7 +363,7 @@ public class OpenApiConfig {
         map.put("GET /api/reader/progress", "返回当前用户在各电子书上的阅读进度（ebookId、location、percentage、updatedAt）。");
         map.put("PUT /api/reader/progress/{ebookId}", "按 ebookId 幂等 upsert；ebookId 必须属于电子书目录。");
         map.put("GET /api/reader/notes", "返回当前用户的摘录笔记；可选 ebookId 过滤。");
-        map.put("POST /api/reader/notes", "新增摘录笔记，返回 201。");
+        map.put("POST /api/reader/notes", "新增摘录笔记，返回 201；每用户默认最多 5000 条，超限返回 409。");
         map.put("PUT /api/reader/notes/{id}", "部分更新当前用户自己的笔记；他人或不存在返回 404。");
         map.put("DELETE /api/reader/notes/{id}", "删除当前用户自己的笔记，成功返回 204。");
         map.put("GET /api/ebooks", "可匿名访问；携带有效 Bearer 时每本电子书附带当前用户的 progress（无进度为 null）。");

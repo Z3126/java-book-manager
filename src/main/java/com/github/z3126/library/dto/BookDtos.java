@@ -14,9 +14,9 @@ public final class BookDtos {
     private BookDtos() {
     }
 
-    /** 返回给前端的个人图书，addedAt 为毫秒时间戳。 */
+    /** 返回给前端的个人图书，addedAt 为毫秒时间戳；version 为乐观锁版本（初始 0，每次更新 +1）。 */
     public record BookView(String id, String title, String author, String category, String status,
-                           Integer rating, String palette, String note, long addedAt) {
+                           Integer rating, String palette, String note, long addedAt, int version) {
     }
 
     public record BookCreateRequest(String title, String author, String category, String status,

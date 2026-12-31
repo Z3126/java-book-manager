@@ -1,6 +1,9 @@
 server:
   port: ${SERVER_PORT:8080}
   server-header:
+  # 仅由应用内 ClientIpResolver 在受信代理后解析 X-Forwarded-For；不让容器先改写 remoteAddr。
+  forward-headers-strategy: none
+  shutdown: graceful
   error:
     include-stacktrace: never
     include-message: never
@@ -37,11 +40,14 @@ spring:
     scheduling:
       pool:
         size: 1
+  lifecycle:
+    # 优雅停机：停止接收新请求并等待在途请求完成的最长时间
+    timeout-per-shutdown-phase: ${SHUTDOWN_TIMEOUT:30s}
 
 app:
   demo-data:
-    # 默认（本机 H2）创建公开演示账户；mysql/mariadb profile 默认关闭。可用 DEMO_DATA_ENABLED 覆盖。
-    enabled: ${DEMO_DATA_ENABLED:true}
+    # 默认关闭；需要演示账户时显式设置 DEMO_DATA_ENABLED=true（测试 profile 显式开启）。
+    enabled: ${DEMO_DATA_ENABLED:false}
   tokens:
     # 每个用户最多保留的活跃令牌数，超出时逐出最旧令牌
     max-per-user: ${TOKEN_MAX_PER_USER:10}
@@ -51,6 +57,30 @@ app:
     # 登录失败限流：固定 15 分钟窗口，最多 5 次失败，第 6 次起返回 429 直到窗口结束
     window-seconds: ${LOGIN_LIMIT_WINDOW_SECONDS:900}
     max-failures: ${LOGIN_LIMIT_MAX_FAILURES:5}
+    # 每日清理过期登录失败记录与限流桶（Asia/Shanghai 03:15）
+    cleanup-cron: ${LOGIN_LIMIT_CLEANUP_CRON:0 15 3 * * *}
+  rate-limit:
+    cleanup-cron: ${RATE_LIMIT_CLEANUP_CRON:0 45 3 * * *}
+  registration-limit:
+    # 每 IP 每小时最多注册 10 次；多实例共享数据库计数
+    max-attempts: ${REGISTRATION_LIMIT_MAX_ATTEMPTS:10}
+    window-seconds: ${REGISTRATION_LIMIT_WINDOW_SECONDS:3600}
+  ip-login-limit:
+    # 每 IP 每 15 分钟最多尝试登录 60 次（含成功与失败）
+    max-attempts: ${IP_LOGIN_LIMIT_MAX_ATTEMPTS:60}
+    window-seconds: ${IP_LOGIN_LIMIT_WINDOW_SECONDS:900}
+  cors:
+    # 精确来源白名单，逗号分隔；生产环境必须覆盖为实际前端域名，留空则不启用任何跨域来源
+    allowed-origins: ${APP_CORS_ALLOWED_ORIGINS:http://localhost:5173,http://localhost:3000,http://localhost,http://localhost:8080,http://127.0.0.1:5500,http://127.0.0.1:8080,http://127.0.0.1,https://z3126.github.io}
+  security:
+    # 仅可信反向代理地址可使 X-Forwarded-For 生效（逗号分隔的 IP/CIDR），默认不信任任何代理
+    trusted-proxies: ${TRUSTED_PROXIES:}
+  quota:
+    max-books: ${MAX_BOOKS_PER_USER:1000}
+    max-notes: ${MAX_NOTES_PER_USER:5000}
+  search:
+    query-max-length: ${SEARCH_QUERY_MAX_LENGTH:40}
+    query-max-tokens: ${SEARCH_QUERY_MAX_TOKENS:8}
 
 management:
   endpoints:

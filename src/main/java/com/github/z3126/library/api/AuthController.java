@@ -7,6 +7,7 @@ import com.github.z3126.library.dto.AuthDtos.RegisterRequest;
 import com.github.z3126.library.dto.AuthDtos.UserView;
 import com.github.z3126.library.security.AuthUser;
 import com.github.z3126.library.service.AuthService;
+import com.github.z3126.library.service.ClientIpResolver;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
@@ -26,21 +27,22 @@ import org.springframework.web.bind.annotation.RestController;
 public class AuthController {
 
     private final AuthService authService;
+    private final ClientIpResolver clientIpResolver;
 
-    public AuthController(AuthService authService) {
+    public AuthController(AuthService authService, ClientIpResolver clientIpResolver) {
         this.authService = authService;
+        this.clientIpResolver = clientIpResolver;
     }
 
     @PostMapping("/register")
     @ResponseStatus(HttpStatus.CREATED)
-    public AuthResponse register(@RequestBody RegisterRequest request) {
-        return authService.register(request);
+    public AuthResponse register(@RequestBody RegisterRequest request, HttpServletRequest httpRequest) {
+        return authService.register(request, clientIpResolver.resolve(httpRequest));
     }
 
     @PostMapping("/login")
     public AuthResponse login(@RequestBody LoginRequest request, HttpServletRequest httpRequest) {
-        String clientIp = httpRequest.getRemoteAddr();
-        return authService.login(request, clientIp == null || clientIp.isBlank() ? "unknown" : clientIp);
+        return authService.login(request, clientIpResolver.resolve(httpRequest));
     }
 
     @GetMapping("/me")

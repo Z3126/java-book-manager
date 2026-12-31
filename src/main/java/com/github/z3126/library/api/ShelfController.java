@@ -7,6 +7,8 @@ import com.github.z3126.library.dto.BookDtos.BookView;
 import com.github.z3126.library.security.AuthUser;
 import com.github.z3126.library.service.ShelfService;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -14,6 +16,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
@@ -64,9 +67,39 @@ public class ShelfController {
     }
 
     @PutMapping("/{id}")
-    public BookView update(@AuthenticationPrincipal AuthUser user, @PathVariable String id,
-                           @RequestBody BookUpdateRequest request) {
-        return shelfService.update(user.id(), id, request);
+    public ResponseEntity<BookView> update(@AuthenticationPrincipal AuthUser user, @PathVariable String id,
+                                           @RequestBody BookUpdateRequest request,
+                                           @RequestHeader(value = HttpHeaders.IF_MATCH, required = false) String ifMatch) {
+        Long expectedVersion = parseIfMatch(ifMatch);
+        BookView updated = shelfService.update(user.id(), id, request, expectedVersion);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.ETAG, "\"" + updated.version() + "\"")
+                .body(updated);
+    }
+
+    private static Long parseIfMatch(String ifMatch) {
+        if (ifMatch == null) {
+            return null;
+        }
+        String value = ifMatch.trim();
+        if (value.length() < 3 || value.length() > 12 || value.charAt(0) != '"'
+                || value.charAt(value.length() - 1) != '"') {
+            throw ApiException.badRequest("If-Match 必须为带引号的版本号，例如 \"0\"");
+        }
+        String digits = value.substring(1, value.length() - 1);
+        if (!digits.matches("[0-9]{1,10}")) {
+            throw ApiException.badRequest("If-Match 必须为带引号的版本号，例如 \"0\"");
+        }
+        long parsed;
+        try {
+            parsed = Long.parseLong(digits);
+        } catch (NumberFormatException overflow) {
+            throw ApiException.badRequest("If-Match 版本号超出范围");
+        }
+        if (parsed > Integer.MAX_VALUE) {
+            throw ApiException.badRequest("If-Match 版本号超出范围");
+        }
+        return parsed;
     }
 
     @DeleteMapping("/{id}")

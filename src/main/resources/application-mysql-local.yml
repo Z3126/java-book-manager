@@ -1,0 +1,4 @@
+# 仅本机开发/本地容器：显式关闭 TLS。生产禁止启用本 profile；请用 --spring.profiles.active=mysql,mysql-local。
+spring:
+  datasource:
+    url: ${DB_URL:jdbc:mysql://127.0.0.1:3306/reading_workspace?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&sslMode=DISABLED}

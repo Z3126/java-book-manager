@@ -74,13 +74,15 @@ OpenAPI：`3.1.0`
 | 401 | 未登录、令牌无效/过期/已撤销，或登录凭据错误 |
 | 403 | 已登录但无权限（角色不足） |
 | 404 | 资源不存在（或不属于当前用户） |
+| 409 | 冲突 |
+| 412 | — |
 | 429 | 请求过多（限流，含 Retry-After） |
 
 ### 限流响应（429）
 
 ### RateLimitError
 
-登录失败限流响应（HTTP 429）。键为（小写用户名，客户端 IP），固定 15 分钟窗口内最多 5 次失败；第 6 次起以及锁定期内的任意尝试（包括正确密码）都返回本结构，同时响应头 Retry-After 为同一秒数。
+限流响应（HTTP 429）。登录失败键为（小写用户名，客户端 IP），15 分钟窗口内最多 5 次失败；锁定期内任意尝试（含正确密码）返回本结构。按客户端 IP 的注册/登录请求配额超限时也返回本结构，error 为“请求过于频繁，请稍后再试”；两者均带 Retry-After 响应头，值为当前窗口剩余秒数。
 
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
@@ -109,7 +111,7 @@ OpenAPI：`3.1.0`
 - 认证：公开（无需 Bearer）
 - 标签：认证
 
-校验用户名（大小写不敏感）与密码，返回令牌与用户信息。失败统一 401 且不区分账号是否存在。限流：键为（小写用户名, 客户端 IP，取容器 remoteAddr，不信任 X-Forwarded-For 等可伪造头），15 分钟固定窗口内最多 5 次失败；第 6 次及锁定期内的任何尝试（包括正确密码）返回 429，含 Retry-After 响应头与 JSON retryAfter（秒，与 retryAfterSeconds 相同）/retryAfterSeconds/retryAfterUnit=seconds；成功登录清除该键并用空窗重新计数；不同 IP 或不同用户名互不影响。签发前清理全部过期令牌，且每个用户最多保留 10 个活跃令牌，超出时逐出最旧令牌。
+校验用户名（大小写不敏感）与密码，返回令牌与用户信息。失败统一 401 且不区分账号是否存在。限流：失败键为（小写用户名, 客户端 IP），15 分钟固定窗口内最多 5 次失败；客户端 IP 另限每 15 分钟最多 60 次请求（含成功）。客户端 IP 默认取 remoteAddr，仅当直连对端属于 TRUSTED_PROXIES 时才采信 X-Forwarded-For 中最近的非可信地址。第 6 次及锁定期内的任何尝试（包括正确密码）返回 429，含 Retry-After 响应头与 JSON retryAfter（秒，与 retryAfterSeconds 相同）/retryAfterSeconds/retryAfterUnit=seconds；成功登录清除登录失败计数键；不同 IP 或不同用户名的失败计数互不影响。签发前清理全部过期令牌，且每个用户最多保留 10 个活跃令牌，超出时逐出最旧令牌。
 
 **参数**
 
@@ -130,7 +132,7 @@ OpenAPI：`3.1.0`
 | --- | --- | --- |
 | 200 | OK | [AuthResponse](#authresponse) |
 | 400 | 请求体不是合法 JSON、字段类型错误，或字段校验失败（fields 给出字段级中文说明）。 | [ApiError](#apierror) |
-| 429 | 登录失败限流：同一（小写用户名, 客户端 IP）在 15 分钟固定窗口内失败满 5 次后，第 6 次及锁定期内的任何尝试（包括正确密码）返回 429；响应头 Retry-After 与 JSON 的 retryAfter/retryAfterSeconds 均为剩余秒数（1–900），retryAfterUnit 固定为 seconds。成功登录清除该键；不同 IP 或不同用户名互不影响。 | [RateLimitError](#ratelimiterror) |
+| 429 | 限流（RateLimitError）：登录失败按（小写用户名, 客户端 IP）在 15 分钟窗口内最多 5 次，锁定期内任何尝试（含正确密码）返回 429；客户端 IP 另受注册（默认每小时 10 次）与登录（默认每 15 分钟 60 次，成功和失败均计数）配额限制，超限返回 error=“请求过于频繁，请稍后再试”。Retry-After 与 JSON 的 retryAfter/retryAfterSeconds 均为当前窗口剩余秒数，retryAfterUnit 固定为 seconds。 | [RateLimitError](#ratelimiterror) |
 
 #### `POST /api/auth/logout` — 登出：仅撤销当前请求使用的令牌
 
@@ -197,7 +199,7 @@ OpenAPI：`3.1.0`
 - 认证：公开（无需 Bearer）
 - 标签：认证
 
-创建账号并直接签发令牌（HTTP 201）。用户名大小写不敏感唯一；密码使用 BCrypt 哈希保存，绝不写入日志。新账号角色固定为 reader（不可通过请求指定角色）；可同时注册后开始使用空的个人书架。
+创建账号并直接签发令牌（HTTP 201）。用户名大小写不敏感唯一；密码使用 BCrypt 哈希保存，绝不写入日志。新账号角色固定为 reader（不可通过请求指定角色）。每客户端 IP 默认每小时最多 10 次注册请求，超限 429；用户名冲突（含大小写变体与并发注册）统一返回同一条 409，不确认该用户名是否已存在。
 
 **参数**
 
@@ -219,6 +221,8 @@ OpenAPI：`3.1.0`
 | --- | --- | --- |
 | 201 | Created | [AuthResponse](#authresponse) |
 | 400 | 请求体不是合法 JSON、字段类型错误，或字段校验失败（fields 给出字段级中文说明）。 | [ApiError](#apierror) |
+| 409 | 冲突：注册用户名大小写不敏感重复（统一提示，不确认占用）；馆藏 ISBN 重复；或当前用户的个人书架/阅读笔记配额已满。 | [ApiError](#apierror) |
+| 429 | 限流（RateLimitError）：登录失败按（小写用户名, 客户端 IP）在 15 分钟窗口内最多 5 次，锁定期内任何尝试（含正确密码）返回 429；客户端 IP 另受注册（默认每小时 10 次）与登录（默认每 15 分钟 60 次，成功和失败均计数）配额限制，超限返回 error=“请求过于频繁，请稍后再试”。Retry-After 与 JSON 的 retryAfter/retryAfterSeconds 均为当前窗口剩余秒数，retryAfterUnit 固定为 seconds。 | [RateLimitError](#ratelimiterror) |
 
 ### 个人书架
 
@@ -227,7 +231,7 @@ OpenAPI：`3.1.0`
 - 认证：需要 `Authorization: Bearer <token>`
 - 标签：个人书架
 
-两种响应形态（同一路径，字段/路径与旧前端完全兼容）：① 不带 page 且不带 size：返回旧契约的 JSON 数组 BookView[]（全部条目，无分页）；② 带 page 或 size 任一参数：返回分页信封 {"items":BookView[],"page":int,"size":int,"total":long,"totalPages":int}。分页模式下 total 由 SQL COUNT(*) 得出，数据由 LIMIT/OFFSET 取得；q 为前缀搜索（标题/作者/拼音排序键开头，大小写不敏感），status 为状态筛选，sort 为白名单排序，全部在 SQL 中过滤/排序/计数，不再整表读入内存用 Collator 排序。条目字段（id/title/author/category/status/rating/palette/note/addedAt）在数组与信封 items 中完全一致。非法参数返回 400 JSON（fields.page / fields.size / fields.q / fields.sort / fields.status）。
+两种响应形态（同一路径，字段/路径与旧前端完全兼容）：① 不带 page 且不带 size：返回旧契约的 JSON 数组 BookView[]（全部条目，无分页）；② 带 page 或 size 任一参数：返回分页信封 {"items":BookView[],"page":int,"size":int,"total":long,"totalPages":int}。分页模式下 total 由 SQL COUNT(*) 得出，数据由 LIMIT/OFFSET 取得；q 为前缀搜索（标题/作者/拼音排序键开头，大小写不敏感），status 为状态筛选，sort 为白名单排序，全部在 SQL 中过滤/排序/计数，不再整表读入内存用 Collator 排序。条目字段（id/title/author/category/status/rating/palette/note/addedAt）在数组与信封 items 中完全一致。旧 query 最多 40 字符、8 个词。非法参数返回 400 JSON（fields.page / fields.size / fields.q / fields.query / fields.sort / fields.status）。BookView 末尾新增整数 version 字段，旧客户端可忽略。
 
 **参数**
 
@@ -235,8 +239,8 @@ OpenAPI：`3.1.0`
 | --- | --- | --- | --- | --- |
 | `page` | query | 否 | integer(int32) | 页码，从 1 开始。只要传入 page 或 size 任一参数就进入分页模式；只传 size 时 page 默认 1；非整数、<1 或 int 溢出返回 400（fields.page）。不传 page 且不传 size 时返回旧数组。 |
 | `size` | query | 否 | integer(int32) | 每页条数。只传 page 时缺省 20；合法范围 1–100；0、负数、>100、小数、非数字或溢出返回 400（fields.size）。 |
-| `query` | query | 否 | string | 旧版搜索参数（保持兼容）：按空白分词、多词 AND，每个词需在标题/作者/分类/笔记之一中以包含方式出现。分页模式下仅当未传 q（或 q 为空白）时生效；q 与 query 同时出现时以 q 为准。 |
-| `q` | query | 否 | string | 前缀搜索关键词（大小写不敏感）：标题、作者或拼音排序键以 q 开头即命中（如 q=三 命中“三体”，q=santi 命中“三体”，q=liu 命中作者 Liu）；% 与 _ 按字面量处理。去除首尾空白后最长 40 字符，超出返回 400（fields.q）。仅分页模式下生效；与 status 之间是 AND。 |
+| `query` | query | 否 | string | 旧版搜索参数（保持兼容）：按空白分词、多词 AND，每个词需在标题/作者/分类/笔记之一中以包含方式出现。去除首尾空白后最多 40 字符、8 个词，超出返回 400（fields.query）。分页模式下仅当未传 q（或 q 为空白）时生效；q 与 query 同时出现时以 q 为准。 |
+| `q` | query | 否 | string | 前缀搜索关键词（大小写不敏感）：标题、作者或拼音排序键以 q 开头即命中（如 q=三 命中“三体”，q=santi 命中“三体”，q=liu 命中作者 Liu）；% 与 _ 按字面量处理。去除首尾空白后最长 40 字符，超出返回 400（fields.q）。仅分页模式下生效；与 status 之间是 AND。40 字符是固定安全/性能上限，不随 q 的可调配置变化。 |
 | `status` | query | 否 | string | 状态筛选：want（想读）\| reading（在读）\| read（已读）；空串或缺省表示不筛选；其他值返回 400（fields.status）。 |
 | `sort` | query | 否 | string | 排序白名单（绝不拼接用户输入）：recent（默认）按 added_at 倒序、id 倒序；title 按拼音排序键 title_sort 升序、再按 added_at 倒序、id 倒序（中文书名以拼音字母序统一口径，同音不同字再按加入时间）；rating 按评分降序、未评分（null）统一排最后、同分按 added_at 倒序、id 倒序。其他值返回 400（fields.sort）。旧数组模式与分页模式口径一致，均在 SQL 中完成排序。 |
 | `X-Request-Id` | header | 否 | string，格式 `^[A-Za-z0-9._-]{1,64}$` | 可选。合法格式：1–64 位字母、数字、点、下划线、连字符（^[A-Za-z0-9._-]{1,64}$）。合法则原样沿用并回传到响应头 X-Request-Id；缺失或非法（含换行等字符）时由服务端生成 UUID，原始非法值不会进入响应头或日志。 |
@@ -246,7 +250,7 @@ OpenAPI：`3.1.0`
 | 状态码 | 说明 | 响应体 |
 | --- | --- | --- |
 | 200 | 查询成功。不带 page/size 返回 JSON 数组 BookView[]（旧契约）；带 page 或 size 返回 {items,page,size,total,totalPages} 分页信封。条目字段两种形态完全一致。 | oneOf（按请求参数二选一）：BookView[] 或 [BookPage](#bookpage) |
-| 400 | 参数校验失败：fields.page（非整数、<1、溢出）、fields.size（非整数、<1、>100、溢出）、fields.q（超过 40 字符）、fields.sort（不在 recent\|title\|rating 白名单）、fields.status（不在 want\|reading\|read 白名单）。 | [ApiError](#apierror) |
+| 400 | 参数校验失败：fields.page（非整数、<1、溢出）、fields.size（非整数、<1、>100、溢出）、fields.q（超过 40 字符）、fields.query（超过 40 字符或 8 个词）、fields.sort（不在 recent\|title\|rating 白名单）、fields.status（不在 want\|reading\|read 白名单）。 | [ApiError](#apierror) |
 | 401 | 未登录、令牌缺失、非法、已过期、已撤销（含 logout-all 之后），或用户名密码错误时的登录响应。 | [ApiError](#apierror) |
 
 响应 `200` 的可能形态（`oneOf`，由是否传 page/size 决定）：
@@ -259,7 +263,7 @@ OpenAPI：`3.1.0`
 - 认证：需要 `Authorization: Bearer <token>`
 - 标签：个人书架
 
-需登录（reader/admin 都可写自己的书架）。返回 201 与新条目；评分仅对 status=read 有意义，其他状态强制为 null。
+需登录（reader/admin 都可写自己的书架）。返回 201 与新条目（含 version）；评分仅对 status=read 有意义，其他状态强制为 null。每用户默认最多 1000 本，超限返回 409。
 
 **参数**
 
@@ -286,6 +290,7 @@ OpenAPI：`3.1.0`
 | 201 | Created | [BookView](#bookview) |
 | 400 | 请求体不是合法 JSON、字段类型错误，或字段校验失败（fields 给出字段级中文说明）。 | [ApiError](#apierror) |
 | 401 | 未登录、令牌缺失、非法、已过期、已撤销（含 logout-all 之后），或用户名密码错误时的登录响应。 | [ApiError](#apierror) |
+| 409 | 冲突：注册用户名大小写不敏感重复（统一提示，不确认占用）；馆藏 ISBN 重复；或当前用户的个人书架/阅读笔记配额已满。 | [ApiError](#apierror) |
 
 ### shelf-controller
 
@@ -294,13 +299,14 @@ OpenAPI：`3.1.0`
 - 认证：需要 `Authorization: Bearer <token>`
 - 标签：shelf-controller
 
-仅部分更新请求体中出现的字段；addedAt 永不改变；改为非 read 状态时评分自动清空；标题/作者/状态/评分/配色变化后同步刷新排序键。只能操作自己的条目，他人或不存在统一 404。
+仅部分更新请求体中出现的字段；addedAt 永不改变；版本在成功变更后递增，空更新不递增；改为非 read 状态时评分自动清空；标题/作者/状态/评分/配色变化后同步刷新排序键。只能操作自己的条目，他人或不存在统一 404。响应带 ETag: "N"；可选 If-Match 头须为带引号的当前 version，不一致返回 412，不带则保持兼容的最后写入生效。
 
 **参数**
 
 | 名称 | 位置 | 必填 | 类型 | 说明 |
 | --- | --- | --- | --- | --- |
 | `id` | path | 是 | string | — |
+| `If-Match` | header | 否 | string | — |
 | `X-Request-Id` | header | 否 | string，格式 `^[A-Za-z0-9._-]{1,64}$` | 可选。合法格式：1–64 位字母、数字、点、下划线、连字符（^[A-Za-z0-9._-]{1,64}$）。合法则原样沿用并回传到响应头 X-Request-Id；缺失或非法（含换行等字符）时由服务端生成 UUID，原始非法值不会进入响应头或日志。 |
 
 **请求体**（必填）：[BookUpdateRequest](#bookupdaterequest)
@@ -323,6 +329,7 @@ OpenAPI：`3.1.0`
 | 400 | 请求体不是合法 JSON、字段类型错误，或字段校验失败（fields 给出字段级中文说明）。 | [ApiError](#apierror) |
 | 401 | 未登录、令牌缺失、非法、已过期、已撤销（含 logout-all 之后），或用户名密码错误时的登录响应。 | [ApiError](#apierror) |
 | 404 | 资源不存在，或不属于当前用户（个人书架/进度/笔记统一 404，不泄露他人数据是否存在）。 | [ApiError](#apierror) |
+| 412 | If-Match 与当前 version 不一致（其他请求已修改该图书）。 | [ApiError](#apierror) |
 
 #### `DELETE /api/books/{id}` — 删除个人图书
 
@@ -399,6 +406,7 @@ OpenAPI：`3.1.0`
 | 201 | Created | [CatalogBookView](#catalogbookview) |
 | 401 | 未登录、令牌缺失、非法、已过期、已撤销（含 logout-all 之后），或用户名密码错误时的登录响应。 | [ApiError](#apierror) |
 | 403 | 已登录但角色不是 admin（普通 reader 调用馆藏写操作）。 | [ApiError](#apierror) |
+| 409 | 冲突：注册用户名大小写不敏感重复（统一提示，不确认占用）；馆藏 ISBN 重复；或当前用户的个人书架/阅读笔记配额已满。 | [ApiError](#apierror) |
 
 ### catalog-controller
 
@@ -457,6 +465,7 @@ OpenAPI：`3.1.0`
 | 401 | 未登录、令牌缺失、非法、已过期、已撤销（含 logout-all 之后），或用户名密码错误时的登录响应。 | [ApiError](#apierror) |
 | 403 | 已登录但角色不是 admin（普通 reader 调用馆藏写操作）。 | [ApiError](#apierror) |
 | 404 | 资源不存在，或不属于当前用户（个人书架/进度/笔记统一 404，不泄露他人数据是否存在）。 | [ApiError](#apierror) |
+| 409 | 冲突：注册用户名大小写不敏感重复（统一提示，不确认占用）；馆藏 ISBN 重复；或当前用户的个人书架/阅读笔记配额已满。 | [ApiError](#apierror) |
 
 #### `DELETE /api/catalog/books/{id}` — 删除馆藏图书（仅 admin）
 
@@ -552,7 +561,7 @@ OpenAPI：`3.1.0`
 - 认证：需要 `Authorization: Bearer <token>`
 - 标签：阅读进度与笔记
 
-新增摘录笔记，返回 201。
+新增摘录笔记，返回 201；每用户默认最多 5000 条，超限返回 409。
 
 **参数**
 
@@ -577,6 +586,7 @@ OpenAPI：`3.1.0`
 | 201 | Created | [NoteView](#noteview) |
 | 400 | 请求体不是合法 JSON、字段类型错误，或字段校验失败（fields 给出字段级中文说明）。 | [ApiError](#apierror) |
 | 401 | 未登录、令牌缺失、非法、已过期、已撤销（含 logout-all 之后），或用户名密码错误时的登录响应。 | [ApiError](#apierror) |
+| 409 | 冲突：注册用户名大小写不敏感重复（统一提示，不确认占用）；馆藏 ISBN 重复；或当前用户的个人书架/阅读笔记配额已满。 | [ApiError](#apierror) |
 
 #### `GET /api/reader/progress` — 我的阅读进度列表
 
@@ -750,6 +760,7 @@ OpenAPI：`3.1.0`
 | `rating` | integer(int32) | 否 | — |
 | `status` | string | 否 | — |
 | `title` | string | 否 | — |
+| `version` | integer(int32) | 否 | — |
 
 ### CatalogBookCreateRequest
 

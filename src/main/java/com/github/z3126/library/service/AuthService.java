@@ -21,6 +21,7 @@ import java.nio.charset.StandardCharsets;
 import java.sql.PreparedStatement;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 
@@ -34,22 +35,29 @@ public class AuthService {
     private static final Pattern USERNAME_PATTERN = Pattern.compile("^[A-Za-z0-9_]+$");
     private static final String LOGIN_FAILED_MESSAGE = "用户名或密码不正确";
     private static final String LOGIN_LIMITED_MESSAGE = "登录失败次数过多，请稍后再试";
+    private static final String IP_LIMITED_MESSAGE = "请求过于频繁，请稍后再试";
+    private static final String REGISTER_CONFLICT_MESSAGE = "用户名已被占用，或注册暂时未能完成，请稍后重试或直接登录";
+    /** 固定的合法 BCrypt 哈希：不存在的用户名也执行一次同等成本的比对，避免时间差枚举账号。 */
+    private static final String DUMMY_PASSWORD_HASH =
+            "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
     private static final String DEFAULT_ROLE = "reader";
 
     private final JdbcTemplate jdbcTemplate;
     private final PasswordEncoder passwordEncoder;
     private final TokenService tokenService;
     private final LoginRateLimiter loginRateLimiter;
+    private final RequestRateLimiter requestRateLimiter;
 
     public AuthService(JdbcTemplate jdbcTemplate, PasswordEncoder passwordEncoder, TokenService tokenService,
-                       LoginRateLimiter loginRateLimiter) {
+                       LoginRateLimiter loginRateLimiter, RequestRateLimiter requestRateLimiter) {
         this.jdbcTemplate = jdbcTemplate;
         this.passwordEncoder = passwordEncoder;
         this.tokenService = tokenService;
         this.loginRateLimiter = loginRateLimiter;
+        this.requestRateLimiter = requestRateLimiter;
     }
 
-    public AuthResponse register(RegisterRequest request) {
+    public AuthResponse register(RegisterRequest request, String clientIp) {
         Map<String, String> errors = new LinkedHashMap<>();
 
         String username = request.username() == null ? null : request.username().trim();
@@ -81,26 +89,34 @@ public class AuthService {
             throw ApiException.validation(errors);
         }
 
-        Integer existing = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM users WHERE LOWER(username) = LOWER(?)", Integer.class, username);
-        if (existing != null && existing > 0) {
-            throw ApiException.conflict("该用户名已被使用");
+        long limitedSeconds = requestRateLimiter.consumeRegistration(clientIp);
+        if (limitedSeconds > 0) {
+            throw new RateLimitException(IP_LIMITED_MESSAGE, limitedSeconds);
         }
 
+        // 先做一次 BCrypt 哈希，再查重：让重复用户名与非重复用户名都支付同等的密码处理成本。
         String passwordHash = passwordEncoder.encode(password);
+        Integer existing = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM users WHERE username_lower = ?", Integer.class, username.toLowerCase(Locale.ROOT));
+        if (existing != null && existing > 0) {
+            throw ApiException.conflict(REGISTER_CONFLICT_MESSAGE);
+        }
+
         long now = System.currentTimeMillis();
         long userId;
         try {
             KeyHolder keyHolder = new GeneratedKeyHolder();
             jdbcTemplate.update(connection -> {
                 PreparedStatement ps = connection.prepareStatement(
-                        "INSERT INTO users (username, password_hash, display_name, created_at, role) VALUES (?, ?, ?, ?, ?)",
+                        "INSERT INTO users (username, username_lower, password_hash, display_name, created_at, role) "
+                                + "VALUES (?, ?, ?, ?, ?, ?)",
                         new String[]{"id"});
                 ps.setString(1, username);
-                ps.setString(2, passwordHash);
-                ps.setString(3, displayName);
-                ps.setLong(4, now);
-                ps.setString(5, DEFAULT_ROLE);
+                ps.setString(2, username.toLowerCase(Locale.ROOT));
+                ps.setString(3, passwordHash);
+                ps.setString(4, displayName);
+                ps.setLong(5, now);
+                ps.setString(6, DEFAULT_ROLE);
                 return ps;
             }, keyHolder);
             Number key = keyHolder.getKey();
@@ -110,7 +126,7 @@ public class AuthService {
             userId = key.longValue();
         } catch (DuplicateKeyException e) {
             // 并发注册同名用户时由数据库唯一约束兜底。
-            throw ApiException.conflict("该用户名已被使用");
+            throw ApiException.conflict(REGISTER_CONFLICT_MESSAGE);
         }
 
         IssuedToken issued = tokenService.issue(userId);
@@ -133,6 +149,10 @@ public class AuthService {
         }
 
         String username = rawUsername.trim();
+        long ipLimitedSeconds = requestRateLimiter.consumeIpLogin(clientIp);
+        if (ipLimitedSeconds > 0) {
+            throw new RateLimitException(IP_LIMITED_MESSAGE, ipLimitedSeconds);
+        }
         // 锁定期内直接 429：即使密码正确也不校验、不签发、不延长窗口。
         long retryAfterSeconds = loginRateLimiter.retryAfterSeconds(username, clientIp);
         if (retryAfterSeconds > 0) {
@@ -140,13 +160,14 @@ public class AuthService {
         }
 
         List<UserRow> rows = jdbcTemplate.query(
-                "SELECT id, username, display_name, password_hash, role FROM users WHERE LOWER(username) = LOWER(?)",
+                "SELECT id, username, display_name, password_hash, role FROM users WHERE username_lower = ?",
                 (rs, rowNum) -> new UserRow(rs.getLong("id"), rs.getString("username"),
                         rs.getString("display_name"), rs.getString("password_hash"), rs.getString("role")),
-                username);
+                username.toLowerCase(Locale.ROOT));
         UserRow row = rows.isEmpty() ? null : rows.get(0);
         // 未知用户名与错误密码返回完全一致的消息，避免枚举账号。
-        if (row == null || !passwordMatches(password, row.passwordHash())) {
+        boolean matches = passwordMatches(password, row == null ? DUMMY_PASSWORD_HASH : row.passwordHash());
+        if (row == null || !matches) {
             // 失败按（用户名, 客户端 IP）计数；第 5 次失败后锁定到窗口结束，第 6 次起返回 429。
             loginRateLimiter.recordFailure(username, clientIp);
             throw ApiException.unauthorized(LOGIN_FAILED_MESSAGE);

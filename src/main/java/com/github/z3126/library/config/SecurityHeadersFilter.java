@@ -16,7 +16,7 @@ import java.io.IOException;
  * API 只返回 JSON，不含 HTML 页面，因此使用最严格的 CSP，并禁止任何缓存。
  */
 @Component
-@Order(Ordered.HIGHEST_PRECEDENCE)
+@Order(Ordered.HIGHEST_PRECEDENCE + 5)
 public class SecurityHeadersFilter extends OncePerRequestFilter {
 
     @Override

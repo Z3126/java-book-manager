@@ -3,6 +3,7 @@ package com.github.z3126.library.service;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.time.Clock;
@@ -84,6 +85,13 @@ public class LoginRateLimiter {
     /** 登录成功后清除该键的失败记录。 */
     public void clear(String username, String clientIp) {
         delete(username, clientIp);
+    }
+
+    /** 每日清理窗口已过期的记录，避免 login_attempts 只增不减。 */
+    @Scheduled(cron = "${app.login-limit.cleanup-cron:0 15 3 * * *}", zone = "Asia/Shanghai")
+    public int cleanupExpired() {
+        return jdbcTemplate.update("DELETE FROM login_attempts WHERE window_started_at <= ?",
+                clock.millis() - windowMillis);
     }
 
     private long evaluate(AttemptRow row, long now) {
