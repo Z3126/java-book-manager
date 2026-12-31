@@ -26,7 +26,7 @@ COPY src ./src
 RUN mvn -B -ntp -DskipTests package
 
 # ---------- 阶段 2：JRE 17 运行（非 root） ----------
-FROM eclipse-temurin:17-jre-jammy
+FROM eclipse-temurin:25-jre-jammy
 
 ENV SERVER_PORT=8080 \
     DB_URL="jdbc:h2:file:/app/data/reading-workspace;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH" \
