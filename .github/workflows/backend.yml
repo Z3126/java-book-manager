@@ -45,3 +45,50 @@ jobs:
           path: target/surefire-reports/
           if-no-files-found: ignore
           retention-days: 7
+
+  frontend-contract:
+    name: Cross-repo browser contract (real JAR)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout backend
+        uses: actions/checkout@v4
+
+      - name: Checkout published reading-journal client
+        uses: actions/checkout@v4
+        with:
+          repository: Z3126/reading-journal
+          ref: main
+          path: frontend
+
+      - name: Set up JDK 17 (Temurin) with Maven cache
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+
+      - name: Set up Node.js 20 with npm cache
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Package backend without repeating unit tests
+        run: mvn -B -ntp -DskipTests package
+
+      - name: Install locked frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Install Playwright Chromium with system libraries
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
+      # 真实浏览器 + 真实 JAR：字段改名、状态码变化或序列化破坏都会让本任务失败。
+      - name: Run real-browser cloud contract
+        working-directory: frontend
+        env:
+          BACKEND_JAR: ${{ github.workspace }}/target/book-manager.jar
+        run: npm run test:cloud
