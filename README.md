@@ -37,6 +37,8 @@
 
 数据访问直接使用 `JdbcTemplate` 和手写 SQL，没有引入 JPA 或其他 ORM。
 
+架构取舍与理由记录在 [docs/adr/](docs/adr/)（0001 直接 JDBC、0002 H2 默认 + MySQL/MariaDB profile、0003 Flyway 版本化迁移）；版本变更见 [CHANGELOG.md](CHANGELOG.md)。
+
 ## 架构
 
 ```text
@@ -282,7 +284,16 @@ docker run --rm -p 8080:8080 `
 mvn -B test                                        # 全部自动化测试（surefire argLine 已含 -Djdk.attach.allowAttachSelf=true）
 mvn -B -DskipTests package                         # 构建可执行 JAR：target/book-manager.jar
 mvn -B test -Djdk.attach.allowAttachSelf=true      # 等价写法（命令行参数覆盖同名 argLine，结果一致）
+mvn -B -ntp spotless:check                         # 格式检查：LF 行尾 / 行尾空白 / 文件末尾换行（CI 同命令）
+mvn -B -ntp spotless:apply                         # 自动应用同样的格式规则
+mvn -B -ntp verify                                 # 编译(--release 17) + 全量测试 + 打包（CI 同命令）
+
+# 可选：Maven Wrapper（.mvn/wrapper 固定 Maven 3.9.11，无需本机预装 Maven）
+.\mvnw.cmd -B -ntp verify                          # Windows
+./mvnw -B -ntp verify                              # Linux / macOS
 ```
+
+CI：`.github/workflows/backend.yml` 在 push main / pull_request / 手动触发时，用 JDK 17 Temurin 依次执行 `spotless:check` 与 `mvn -B -ntp verify`，失败时上传 surefire 报告。工作流 YAML 已在本地用 actionlint 1.7.12 校验，但尚未在 GitHub 远端实际运行。
 
 **最近一次完整执行（2026-12-31）**：`mvn -B test -Djdk.attach.allowAttachSelf=true` 共 **78** 项测试全部通过：Tests run 78、Failures 0、Errors 0、Skipped 0，BUILD SUCCESS。测试使用内存 H2 数据库，不依赖外部数据库，也不会读写默认的 H2 文件数据。
 
@@ -314,12 +325,15 @@ REST 集成/契约测试 55 项，旧控制台 19 项，单元测试 4 项，合
 | 本机 JDK 25.0.3（Oracle） | 已实测 | 2026-12-31 全量 `mvn test` 78/78 通过；`mvn package` 通过 |
 | 编译目标 release 17 | 已固定 | `maven-compiler-plugin` `<release>17</release>`；**本机未安装 JDK 17，未在真实 JDK 17 上运行测试**；Dockerfile 运行阶段为 JRE 17 镜像（未在本机构建） |
 | Maven 3.9.11 | 已实测 | 本机使用工作区内置 Maven 3.9.11 |
+| Maven Wrapper（固定 3.9.11） | 已实测 | `mvnw.cmd -B -ntp -v` 输出 Apache Maven 3.9.11；`mvnw.cmd -B -ntp spotless:check` BUILD SUCCESS（首次运行会下载 Maven 发行包） |
 | H2 2.3.232（内存，MODE=MySQL） | 已实测 | 78 项自动化测试全部运行在内存 H2 上 |
 | H2 文件库 | 已实测 | JAR 冒烟使用仓库内临时 H2 文件库 |
 | MariaDB 10.11.10（本机真实实例，`mariadb` profile） | 已实测（2026-12-31 打包 JAR 冒烟） | 空库启动 Flyway V1→V3 成功（`flyway_schema_history` 3 行均为 success=1，`users.role` 默认 `reader`）；同一 JAR 对真实 MariaDB 跑通 63 项 HTTP 冒烟（注册/登录/role、馆藏 reader 403→admin 成功、分页、429、logout-all、`/v3/api-docs`）；不设 `DEMO_DATA_ENABLED` 时 `demo` 登录 401、`users` 仅含新注册用户且书架/笔记为空，确认 profile 默认关闭演示数据；自动化测试套件本身仍只跑在 H2 上 |
 | MySQL 8（`mysql` profile / Connector/J 9.5.0） | 未实测 | 仅做了配置静态检查与 H2（MODE=MySQL）兼容运行；部署到 MySQL 8 前请按同一流程跑迁移与冒烟 |
 | Docker 构建与运行 | 未实测 | 本机 Docker CLI 存在但 daemon 不可用（`docker info` 失败），无法执行 `docker build`/`docker run`；H2 卷持久化与 healthcheck 逻辑为静态审查 |
 | Dependabot | 已提交配置 | `.github/dependabot.yml` 覆盖 maven 与 docker，directory 均为 `/`；托管平台端生效需仓库推送后由平台读取 |
+| Spotless 2.46.1（`spotless:check`） | 已实测 | 本机 JDK 25 + Maven 3.9.11 执行 `mvn -B -ntp spotless:check` → BUILD SUCCESS，75 个文件全部 clean（LF 行尾、无行尾空白、末尾换行） |
+| GitHub Actions 工作流 | 本地已校验、远端未运行 | actionlint 1.7.12 对 `.github/workflows/backend.yml` 返回 0；CI 中的 JDK 17 运行需推送后由平台执行 |
 
 > 说明：`ShelfPaginationIntegrationTest` 中对数千条数据的首页耗时只是内存 H2 上的相对基准，用于发现退化趋势，不代表生产延迟。MySQL/MariaDB 上的实际耗时取决于索引选择性、表大小与硬件，请以目标环境 `EXPLAIN` 与压测为准。
 
@@ -337,7 +351,8 @@ REST 集成/契约测试 55 项，旧控制台 19 项，单元测试 4 项，合
 - 默认的 H2 文件数据库与公开演示账号仅适合本地演示；`mariadb` profile 已在本机 MariaDB 10.11.10 上用打包 JAR 冒烟验证，但自动化测试套件仍只跑 H2；`mysql` profile（MySQL 8 驱动）与 Docker 镜像构建尚未实测（本机 Docker daemon 不可用）。
 - CORS 来源为硬编码白名单，部署到其他域名时需修改 `ApiCorsFilter`。
 - `Dockerfile` 基础镜像标签为滚动主版本标签，未固定 digest；Docker healthcheck 依赖镜像内 bash（`eclipse-temurin:17-jre-jammy` 提供）。
-- 未引入 Spotless 等格式化插件；未改动旧控制台代码，仅保留其原有测试。
+- Spotless（2.46.1）仅启用轻量格式规则（LF 行尾、去行尾空白、文件末尾换行），未启用 google-java-format 等全量重排；未改动旧控制台代码，仅保留其原有测试。
+- 项目变更记录见 [CHANGELOG.md](CHANGELOG.md)；架构决策记录见 [docs/adr/](docs/adr/)（直接 JDBC、H2 默认 + MySQL/MariaDB profile、Flyway 版本化迁移）。
 
 ## 作者
 

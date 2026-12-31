@@ -26,6 +26,7 @@
         <h2.version>2.3.232</h2.version>
         <springdoc.version>2.8.6</springdoc.version>
         <pinyin4j.version>2.5.1</pinyin4j.version>
+        <spotless.version>2.46.1</spotless.version>
     </properties>
 
     <dependencies>
@@ -124,6 +125,37 @@
                 <configuration>
                     <!-- 本机 JDK 25 运行 Mockito/Spring 测试时需要允许自我 attach；固定在此，mvn test 无需额外参数 -->
                     <argLine>-Dfile.encoding=UTF-8 -Djdk.attach.allowAttachSelf=true</argLine>
+                </configuration>
+            </plugin>
+            <plugin>
+                <groupId>com.diffplug.spotless</groupId>
+                <artifactId>spotless-maven-plugin</artifactId>
+                <version>${spotless.version}</version>
+                <configuration>
+                    <!--
+                        最小、低风险的静态格式守卫：不重排既有代码，也不引入新的格式化依赖，
+                        只统一换行为 LF、去掉行尾空白、保证文件以换行结尾。
+                        全量 google-java-format / palantir 重排会把现有全部源文件重写一遍，diff 过大、风险高，故不启用。
+                        执行：mvn -B -ntp spotless:check（CI 同款）；修正：mvn -B -ntp spotless:apply。
+                    -->
+                    <formats>
+                        <format>
+                            <includes>
+                                <include>src/main/java/**/*.java</include>
+                                <include>src/test/java/**/*.java</include>
+                                <include>*.md</include>
+                                <include>docs/**/*.md</include>
+                                <include>.github/**/*.yml</include>
+                                <include>src/main/resources/**/*.yml</include>
+                                <include>src/main/resources/db/migration/*.sql</include>
+                                <include>scripts/**/*.mjs</include>
+                                <include>pom.xml</include>
+                            </includes>
+                            <lineEndings>UNIX</lineEndings>
+                            <trimTrailingWhitespace/>
+                            <endWithNewline/>
+                        </format>
+                    </formats>
                 </configuration>
             </plugin>
             <plugin>
