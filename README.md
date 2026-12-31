@@ -249,7 +249,7 @@ java -jar target/book-manager.jar
 - `mysql` 默认使用 `sslMode=VERIFY_IDENTITY`，`mariadb` 默认使用 `sslMode=verify-full`；证书不匹配或数据库不支持 TLS 时连接会失败，不会静默降级。仅本机明文开发环境可显式追加 `mysql-local` 或 `mariadb-local` profile 关闭 TLS（例如 `mysql,mysql-local`），生产禁止启用 local profile。
 - 两个 profile 中 `DB_URL` 默认指向 `127.0.0.1:3306/reading_workspace`，`DB_USERNAME` 为 `reading_app`，`DB_PASSWORD` 默认空，只适合本机开发起步；部署必须通过环境变量提供真实凭据，`app.demo-data.enabled` 在所有 profile 中默认 `false`。
 - 表结构与升级由 Flyway 迁移管理（`src/main/resources/db/migration`）：新库从 V1 依次执行到 V4；旧库（已有业务表、无 `flyway_schema_history`）以 `baseline-version=1` 建立基线后执行 V2–V4，老用户角色默认 `reader`、`username_lower` 回填、书架 `version` 默认 0，数据保留。`sql/` 下的脚本针对旧控制台的 `library_db.books`，与 REST 服务互不影响；`sql/legacy/schema.sql` 仅为旧 REST 建表脚本留档参考。
-- 自动化测试使用内存 H2（`MODE=MySQL`）；V4 迁移及大小写唯一、乐观锁、索引行为已用真实 MariaDB 10.11.10 验证，验证范围和命令见下方「验证记录」。部署到目标数据库前仍应重新执行迁移与冒烟。
+- 自动化测试使用内存 H2（`MODE=MySQL`）；真实 MariaDB 10.11.10 已验证空库/旧库 V4 迁移、打包 JAR 启动及 V4 列/索引存在，API 行为由 H2 套件覆盖，范围和命令见下方「验证记录」。部署到目标数据库前仍应重新执行迁移与冒烟。
 
 ## 安全设计
 
