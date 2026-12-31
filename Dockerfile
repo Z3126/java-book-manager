@@ -15,7 +15,7 @@
 # 镜像标签使用主版本滚动标签；正式发布建议固定到 digest。本仓库开发环境 Docker daemon 不可用，镜像未在本地实测构建。
 
 # ---------- 阶段 1：Maven 构建 ----------
-FROM maven:3.9-eclipse-temurin-17 AS build
+FROM maven:3.10.2-eclipse-temurin-27 AS build
 WORKDIR /build
 
 # 先解析依赖并缓存到镜像层；pom.xml 未变化时后续构建不会重复下载
