@@ -15,7 +15,8 @@
 - MySQL 8.0.46：空库 Flyway V1→V4 成功（5.9 s），`information_schema` 确认 V2–V4 列/CHECK 约束/索引存在，24 项冒烟全通过。
 - Docker：`docker compose up -d --build` 多阶段构建成功，app/mysql 均 healthy；此前记录的「Docker daemon 不可用、未实测」已作废。
 - 性能：1000 行/用户 p50 5.6–7.7 ms；8/16/32 并发 1623/2885/2946 QPS（p95 7.4/7.5/19.0 ms，0 错误）；20 万行/用户搜索 170–184 ms。
-- 测试跨库：同一套 98 项用例在真实 MySQL 上 92 通过、6 失败；失败项均因用例内固定 H2 连接串或使用 H2 双引号标识符，属测试与内存库耦合的边界，已记录为后续重构项。
+- 测试跨库：同一套 98 项用例在真实 MySQL 上 93 通过、5 失败；失败 5 项均为用例主动钉住 H2 的配置隔离用例（限流、CORS、演示数据关闭、配额），属测试基座边界，保持原样并记录。
+- 测试可移植：`SchemaIntegrationTest` 的 schema 断言改为与数据库无关的取数——历史表版本号按驱动取标识符引号拼装，索引/列存在性改用 JDBC `DatabaseMetaData`（`SchemaProbe`），不再依赖 H2 专有的 `INFORMATION_SCHEMA.INDEXES` 与双引号写法；断言内容未减少。H2 上 98/98 无回归，真实 MySQL 上由 92/98 提升到 93/98。
 
 ### 安全与数据一致性
 

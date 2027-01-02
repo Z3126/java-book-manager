@@ -12,7 +12,7 @@
 | 并发吞吐 | 8 并发 1623 QPS（p95 7.4 ms）；16 并发 2885 QPS（p95 7.5 ms）；32 并发 2946 QPS（p95 19.0 ms），0 错误 |
 | 超配额 200 倍（20 万行/用户） | 首页 23.9 ms；含 `q`/`query` 搜索 170–184 ms；深分页（OFFSET 99980）138 ms |
 | 延迟来源 | 分页信封里的 `COUNT(*)` 与深 OFFSET 回表；页面数据本身的 SQL 只需 0.6 ms |
-| 自动化测试在 MySQL 上 | 98 项中 92 项通过；6 项因用例内硬编码 H2 连接串或 H2 双引号标识符无法在 MySQL 上运行 |
+| 自动化测试在 MySQL 上 | 98 项中 93 项通过；剩余 5 项为用例主动钉住 H2 的配置隔离用例（schema 断言已改为跨库写法） |
 
 一句话：**在产品配额（1000 条/用户）内，瓶颈不是 SQL 而是 HTTP 与序列化；把数据放大 200 倍才会看到 `COUNT(*)` 与深 OFFSET 的线性代价。**
 
@@ -154,17 +154,33 @@ $env:SPRING_DATASOURCE_DRIVER_CLASS_NAME = "com.mysql.cj.jdbc.Driver"
 .\mvnw.cmd -B -ntp test
 ```
 
-结果：**Tests run: 98, Failures: 0, Errors: 6** —— 92 项在真实 MySQL 上通过，6 项失败原因是用例自身与 H2 强绑定：
+结果：**Tests run: 98, Failures: 0, Errors: 5** —— 93 项在真实 MySQL 上通过。
 
-| 用例 | 原因 |
-| --- | --- |
-| `AuthAbuseLimitIntegrationTest`（1 项） | 用例内把 `spring.datasource.url` 固定为 H2 内存库，同时又继承了 MySQL 驱动类，上下文加载失败 |
-| `CorsConfigIntegrationTest`（2 项） | 同上（用例内固定 H2 连接串） |
-| `DemoDataDisabledIntegrationTest`（1 项） | 同上 |
-| `QuotaIntegrationTest`（1 项） | 同上 |
-| `SchemaIntegrationTest`（1 项） | 查询写的是 H2 双引号标识符 `SELECT "version" FROM "flyway_schema_history"`，MySQL 语法不接受 |
+| 用例 | 原因 | 处理 |
+| --- | --- | --- |
+| `AuthAbuseLimitIntegrationTest`（1 项） | 用例内把 `spring.datasource.url` 固定为 H2 内存库，同时又继承了 MySQL 驱动类，上下文加载失败 | 保持原样：该用例要验证的正是“限流配置独立生效”，数据源必须由用例自己钉住 |
+| `CorsConfigIntegrationTest`（2 项） | 同上（用例内固定 H2 连接串） | 同上（验证 CORS 从配置读取） |
+| `DemoDataDisabledIntegrationTest`（1 项） | 同上 | 同上（验证演示数据默认关闭） |
+| `QuotaIntegrationTest`（1 项） | 同上 | 同上（验证配额上限） |
 
-这 6 项不是产品缺陷，而是**测试与内存库耦合**的边界：用例为了验证“配置隔离”“演示数据关闭”等场景，显式指定各自的 H2 库。要让整套测试可切库，需把这些用例改成从外部注入连接串，属于后续重构项，本次未动。
+这 5 项不是产品缺陷，而是**故意的隔离**：它们验证的是“某套配置生效时系统行为如何”，配置必须由用例自己指定，改成外部注入反而会让被验证的前提落空。换库复跑时它们不适用，属于测试基座边界，保持原样。
+
+### 已修掉的那 1 项（92 → 93）
+
+`SchemaIntegrationTest` 的第 3 个用例原来查的是 `SELECT "version" FROM "flyway_schema_history"`：双引号在 H2 里是标识符引号，在 MySQL 里是字符串字面量，还用了 H2 专有的 `INFORMATION_SCHEMA.INDEXES` 视图（MySQL 叫 `STATISTICS`）。现已改成与数据库无关的写法，断言内容一字未减：
+
+| 取数需求 | 原写法 | 现写法 |
+| --- | --- | --- |
+| 历史表版本号 | H2 双引号标识符 | 按驱动取引号（`DatabaseMetaData.getIdentifierQuoteString()`）拼装 |
+| 索引是否存在 | `INFORMATION_SCHEMA.INDEXES`（H2 专有） | `DatabaseMetaData.getIndexInfo()` |
+| 列是否存在 | `INFORMATION_SCHEMA.COLUMNS` + `LOWER()` | `DatabaseMetaData.getColumns()` |
+
+封装在 `src/test/java/com/github/z3126/library/support/SchemaProbe.java`。**之后新增 schema 断言直接用它的 `hasIndex` / `hasColumn`，不用再关心底层是 H2 还是 MySQL。** 验证路径：H2 上 `98/98`（无回归）→ 真实 MySQL 上 `93/98`。
+
+过程中还踩到两个跨库坑，一并记录：
+
+- **`INFORMATION_SCHEMA.INDEXES` 是 H2 专有视图**，MySQL 的等价物是 `STATISTICS`。仓库里原来只有这一处 schema 索引断言，说明此前所有结构验证都只在 H2 上跑过。
+- **裸写标识符会被折成不同大小写**：H2（未开 `DATABASE_TO_LOWER`）折成大写，MySQL 保持小写，而 JDBC 元数据查询是按存储名精确匹配的。所以探测表名要试 `原样/小写/大写` 三个变体（`SchemaProbe.tableVariants`），列名与索引名才用忽略大小写比较。用反引号“兼容两种库”行不通——H2 不把反引号当标识符引号，会直接报表不存在。
 
 ## 8. 复现步骤
 

@@ -252,7 +252,7 @@ java -jar target/book-manager.jar
 - `mysql` 默认使用 `sslMode=VERIFY_IDENTITY`，`mariadb` 默认使用 `sslMode=verify-full`；证书不匹配或数据库不支持 TLS 时连接会失败，不会静默降级。仅本机明文开发环境可显式追加 `mysql-local` 或 `mariadb-local` profile 关闭 TLS（例如 `mysql,mysql-local`），生产禁止启用 local profile。
 - 两个 profile 中 `DB_URL` 默认指向 `127.0.0.1:3306/reading_workspace`，`DB_USERNAME` 为 `reading_app`，`DB_PASSWORD` 默认空，只适合本机开发起步；部署必须通过环境变量提供真实凭据，`app.demo-data.enabled` 在所有 profile 中默认 `false`。
 - 表结构与升级由 Flyway 迁移管理（`src/main/resources/db/migration`）：新库从 V1 依次执行到 V4；旧库（已有业务表、无 `flyway_schema_history`）以 `baseline-version=1` 建立基线后执行 V2–V4，老用户角色默认 `reader`、`username_lower` 回填、书架 `version` 默认 0，数据保留。`sql/` 下的脚本针对旧控制台的 `library_db.books`，与 REST 服务互不影响；`sql/legacy/schema.sql` 仅为旧 REST 建表脚本留档参考。
-- 自动化测试默认使用内存 H2（`MODE=MySQL`）。真实库实测：MariaDB 10.11.10 完成空库/旧库 V4 迁移、打包 JAR 启动；MySQL 8.0.46 完成空库 V4 迁移、24 项冒烟与延迟/并发压测，且同一套用例 92/98 通过（6 项为用例固定 H2 导致）。范围、数字与命令见 [docs/perf.md](docs/perf.md)，部署到目标数据库前仍应重新执行迁移与冒烟。
+- 自动化测试默认使用内存 H2（`MODE=MySQL`）。真实库实测：MariaDB 10.11.10 完成空库/旧库 V4 迁移、打包 JAR 启动；MySQL 8.0.46 完成空库 V4 迁移、24 项冒烟与延迟/并发压测，且同一套用例 93/98 通过（剩余 5 项为用例主动钉住 H2 的配置隔离用例）。范围、数字与命令见 [docs/perf.md](docs/perf.md)，部署到目标数据库前仍应重新执行迁移与冒烟。
 
 ## 安全设计
 

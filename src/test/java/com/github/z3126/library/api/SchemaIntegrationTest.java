@@ -2,6 +2,7 @@ package com.github.z3126.library.api;
 
 import com.github.z3126.library.service.TitleSort;
 import com.github.z3126.library.service.TitleSortBackfill;
+import com.github.z3126.library.support.SchemaProbe;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.MigrationInfo;
 import org.flywaydb.core.api.MigrationVersion;
@@ -54,12 +55,6 @@ class SchemaIntegrationTest extends ApiTestSupport {
                 .load();
     }
 
-    private int indexCount(JdbcTemplate jdbc, String table, String index) {
-        return jdbc.queryForObject(
-                "SELECT COUNT(*) FROM information_schema.indexes WHERE LOWER(table_name) = ? AND LOWER(index_name) = ?",
-                Integer.class, table, index);
-    }
-
     @Test
     void emptyDatabaseMigratesV1ToV4WithAllTablesIndexesAndConstraints() {
         DriverManagerDataSource ds = freshH2("flyway_empty");
@@ -84,13 +79,13 @@ class SchemaIntegrationTest extends ApiTestSupport {
                 .as("CHECK 约束必须拒绝 reader/admin 之外的角色").isInstanceOf(DataIntegrityViolationException.class);
 
         // V2：分页/筛选/令牌/馆藏检索索引
-        assertThat(indexCount(jdbc, "reader_books", "idx_reader_books_user_added")).isEqualTo(1);
-        assertThat(indexCount(jdbc, "reader_books", "idx_reader_books_user_status")).isEqualTo(1);
-        assertThat(indexCount(jdbc, "auth_tokens", "idx_auth_tokens_user_created")).isEqualTo(1);
-        assertThat(indexCount(jdbc, "auth_tokens", "idx_auth_tokens_expires_at")).isEqualTo(1);
-        assertThat(indexCount(jdbc, "books", "idx_books_title")).isEqualTo(1);
-        assertThat(indexCount(jdbc, "books", "idx_books_author")).isEqualTo(1);
-        assertThat(indexCount(jdbc, "reader_books", "idx_reader_books_user_titlesort")).isEqualTo(1);
+        assertThat(SchemaProbe.hasIndex(ds, "reader_books", "idx_reader_books_user_added")).as("reader_books(user_added) 索引").isTrue();
+        assertThat(SchemaProbe.hasIndex(ds, "reader_books", "idx_reader_books_user_status")).as("reader_books(user_status) 索引").isTrue();
+        assertThat(SchemaProbe.hasIndex(ds, "auth_tokens", "idx_auth_tokens_user_created")).as("auth_tokens(user_created) 索引").isTrue();
+        assertThat(SchemaProbe.hasIndex(ds, "auth_tokens", "idx_auth_tokens_expires_at")).as("auth_tokens(expires_at) 索引").isTrue();
+        assertThat(SchemaProbe.hasIndex(ds, "books", "idx_books_title")).as("books(title) 索引").isTrue();
+        assertThat(SchemaProbe.hasIndex(ds, "books", "idx_books_author")).as("books(author) 索引").isTrue();
+        assertThat(SchemaProbe.hasIndex(ds, "reader_books", "idx_reader_books_user_titlesort")).as("reader_books(user_title_sort) 索引").isTrue();
 
         // V3：title_sort 列存在（V1/V2 刚建的表还没有数据，回填器应为空操作）
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM reader_books WHERE title_sort IS NULL", Integer.class)).isZero();
@@ -183,17 +178,26 @@ class SchemaIntegrationTest extends ApiTestSupport {
 
     @Test
     void runningApplicationSchemaIsManagedByFlywayWithAllMigrationsApplied() {
-        // 共享测试上下文使用 H2 + spring.sql.init.mode=never，表由 Flyway 建出
+        // 共享测试上下文不使用 spring.sql.init，表由 Flyway 建出。历史表的名字由 Flyway 以小写带引号方式写入，
+        // `version`/`success` 这类名字在两库里又都是保留字附近的名字，因此统一按驱动支持的引号拼装，
+        // 既不写死 H2 的双引号，也不写死 MySQL 的反引号。
+        var ds = sharedJdbc.getDataSource();
+        String history = SchemaProbe.quoteIdentifier(ds, "flyway_schema_history");
+        String version = SchemaProbe.quoteIdentifier(ds, "version");
+        String success = SchemaProbe.quoteIdentifier(ds, "success");
+        String rank = SchemaProbe.quoteIdentifier(ds, "installed_rank");
         List<String> versions = sharedJdbc.queryForList(
-                "SELECT \"version\" FROM \"flyway_schema_history\" WHERE \"success\" = TRUE AND \"version\" IS NOT NULL ORDER BY \"installed_rank\"",
+                "SELECT " + version + " FROM " + history + " WHERE " + success + " = TRUE AND " + version
+                        + " IS NOT NULL ORDER BY " + rank,
                 String.class);
         assertThat(versions).containsExactly("1", "2", "3", "4");
         assertThat(sharedJdbc.queryForObject(
-                "SELECT COUNT(*) FROM \"flyway_schema_history\" WHERE \"success\" = FALSE", Integer.class)).isZero();
-        assertThat(sharedJdbc.queryForObject("SELECT COUNT(*) FROM information_schema.indexes "
-                + "WHERE LOWER(table_name) = 'reader_books' AND LOWER(index_name) = 'idx_reader_books_user_titlesort'", Integer.class))
-                .isEqualTo(1);
-        assertThat(sharedJdbc.queryForObject("SELECT COUNT(*) FROM information_schema.columns "
-                + "WHERE LOWER(table_name) = 'users' AND LOWER(column_name) = 'role'", Integer.class)).isEqualTo(1);
+                "SELECT COUNT(*) FROM " + history + " WHERE " + success + " = FALSE", Integer.class)).isZero();
+        assertThat(SchemaProbe.hasIndex(ds, "reader_books", "idx_reader_books_user_titlesort"))
+                .as("运行中的 schema 应带 reader_books(user_title_sort) 索引")
+                .isTrue();
+        assertThat(SchemaProbe.hasColumn(ds, "users", "role"))
+                .as("运行中的 schema 应带 users.role 列")
+                .isTrue();
     }
 }
