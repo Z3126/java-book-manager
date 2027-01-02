@@ -26,3 +26,7 @@ logs/
 ### Operating system ###
 .DS_Store
 Thumbs.db
+
+### docker compose local secrets ###
+.env
+

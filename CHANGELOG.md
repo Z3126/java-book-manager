@@ -4,6 +4,19 @@
 
 ## [Unreleased]
 
+### 新增
+
+- 本地一键起全栈：`docker-compose.yml`（MySQL 8 + 应用，`depends_on: service_healthy`、数据库端口只绑 `127.0.0.1`、命名卷持久化、应用非 root 运行）与 `.env.example`（示例密码，`.env` 已被 `.gitignore` 忽略）。
+- `scripts/smoke.ps1`：对运行中的服务做 24 项接口冒烟（健康检查、OpenAPI、401/403/412/400、书架 CRUD 与 ETag、馆藏 admin 权限、安全响应头、`X-Request-Id`、metrics 权限），失败时退出码 1，可直接接进部署后检查。
+- `docs/perf.md`：真实 MySQL 8 上的实测记录——空库迁移、24 项冒烟、1000 行与 20 万行两种数据量下的接口延迟、8/16/32 并发吞吐，以及 `EXPLAIN ANALYZE` 定位到的两处线性代价（`COUNT(*)` 全行扫描、深 OFFSET 回表）。
+
+### 验证
+
+- MySQL 8.0.46：空库 Flyway V1→V4 成功（5.9 s），`information_schema` 确认 V2–V4 列/CHECK 约束/索引存在，24 项冒烟全通过。
+- Docker：`docker compose up -d --build` 多阶段构建成功，app/mysql 均 healthy；此前记录的「Docker daemon 不可用、未实测」已作废。
+- 性能：1000 行/用户 p50 5.6–7.7 ms；8/16/32 并发 1623/2885/2946 QPS（p95 7.4/7.5/19.0 ms，0 错误）；20 万行/用户搜索 170–184 ms。
+- 测试跨库：同一套 98 项用例在真实 MySQL 上 92 通过、6 失败；失败项均因用例内固定 H2 连接串或使用 H2 双引号标识符，属测试与内存库耦合的边界，已记录为后续重构项。
+
 ### 安全与数据一致性
 
 - 登录：用户不存在时执行固定 BCrypt 比对，降低响应耗时枚举；注册冲突返回统一 `409`。新增按客户端 IP 的注册（默认每小时 10 次）与登录（默认每 15 分钟 60 次）固定窗口限流，计数持久化在 `auth_rate_limits`，多实例共享；失败登录表与限流桶均有索引并每日清理过期行。

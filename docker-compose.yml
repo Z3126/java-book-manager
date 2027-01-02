@@ -1,0 +1,61 @@
+# 本地一键起全栈：MySQL 8 + 应用容器（连接真实 MySQL，Flyway 自动建表）
+#
+# 用法：
+#   cp .env.example .env        # 复制后修改密码
+#   docker compose up -d --build
+#   curl http://127.0.0.1:8090/actuator/health
+#
+# 设计说明：
+# - MySQL 端口只绑 127.0.0.1，容器网络内由 app 通过服务名 mysql 访问，不对局域网/公网暴露数据库端口。
+# - app 使用 mysql,mysql-local 两个 profile：mysql 提供 MySQL 驱动与账号，mysql-local 仅本机关闭 TLS。
+#   mysql-local 只允许本机明文库使用，部署到真实服务器时请去掉它并配置可信 CA。
+# - 应用容器以非 root（appuser）运行，镜像内置 healthcheck（见 Dockerfile）。
+# - 数据持久化在命名卷 mysql-data；删除卷才会清空数据（docker compose down -v）。
+
+services:
+  mysql:
+    image: mysql:8.0
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --max-connections=200
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请先在 .env 设置 MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: reading_workspace
+      MYSQL_USER: ${DB_USERNAME:-reading_app}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?请先在 .env 设置 DB_PASSWORD}
+    ports:
+      - "127.0.0.1:3307:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u$${MYSQL_USER} -p$${MYSQL_PASSWORD} --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+    restart: unless-stopped
+
+  app:
+    build:
+      context: .
+    image: java-book-manager:local
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: mysql,mysql-local
+      # 容器内通过服务名访问数据库；sslMode=DISABLED 仅适用于本机容器网络
+      DB_URL: jdbc:mysql://mysql:3306/reading_workspace?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&sslMode=DISABLED
+      DB_USERNAME: ${DB_USERNAME:-reading_app}
+      DB_PASSWORD: ${DB_PASSWORD:?请先在 .env 设置 DB_PASSWORD}
+      DEMO_DATA_ENABLED: ${DEMO_DATA_ENABLED:-false}
+      SERVER_PORT: "8080"
+      JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=75.0 -Dfile.encoding=UTF-8
+    ports:
+      # 只绑本机回环，避免把开发库直接暴露到局域网
+      - "127.0.0.1:8090:8080"
+    restart: unless-stopped
+
+volumes:
+  mysql-data:
